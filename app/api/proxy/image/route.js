@@ -5,14 +5,40 @@ import {
   getNormalizedUrl,
   getFromCache,
   saveToCache,
-  isValidImage,
 } from '@/core/db/adapters/notion/imageCache';
+import { safeFetch, OutboundError } from '@/core/security/outboundFetch';
+import { imageContentType, isMediaHostAllowed, proxySecurityHeaders } from '@/core/security/proxyPolicy';
 
 // Export configuration
 export const dynamic = 'force-dynamic';
 
 // Cache settings
 const CACHE_MAX_AGE = 60 * 60 * 24 * 7; // 7 days in seconds
+const MAX_UPSTREAM_BYTES = 25 * 1024 * 1024;
+
+// Security: this route answers from the site's own origin. The content type is
+// taken from the bytes (PNG/JPEG/GIF/WEBP/AVIF, or SVG with a sandbox CSP),
+// never from the upstream header or the cache metadata — an "image" that the
+// upstream labels text/html would otherwise be a page on the site.
+function serveImage(data, declaredType, cacheState) {
+  const contentType = imageContentType(data, declaredType);
+  if (!contentType) return null;
+  return new NextResponse(data, {
+    headers: {
+      ...proxySecurityHeaders(contentType),
+      'Content-Type': contentType,
+      'Cache-Control': `public, max-age=${CACHE_MAX_AGE}`,
+      'X-Cache': cacheState,
+    },
+  });
+}
+
+function textError(body, status, extra = {}) {
+  return new NextResponse(body, {
+    status,
+    headers: { ...proxySecurityHeaders(), 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', ...extra },
+  });
+}
 
 // When a live fetch fails (e.g. an expired Notion presigned URL), fall back to
 // any bytes we already cached for this file — the render-time warmer normally
@@ -20,20 +46,12 @@ const CACHE_MAX_AGE = 60 * 60 * 24 * 7; // 7 days in seconds
 // with a placeholder pixel), so next/image treats it as a failure and retries
 // on a later render instead of caching a permanent blank.
 async function failureResponse(imageUrl, reason) {
-  const stale = await getFromCache(imageUrl);
+  const stale = imageUrl ? await getFromCache(imageUrl) : { cacheHit: false };
   if (stale.cacheHit) {
-    return new NextResponse(stale.data, {
-      headers: {
-        'Content-Type': stale.contentType,
-        'Cache-Control': `public, max-age=${CACHE_MAX_AGE}`,
-        'X-Cache': 'STALE',
-      },
-    });
+    const res = serveImage(stale.data, stale.contentType, 'STALE');
+    if (res) return res;
   }
-  return new NextResponse(`Image unavailable: ${reason}`, {
-    status: 502,
-    headers: { 'Cache-Control': 'no-store', 'X-Image-Error': reason },
-  });
+  return textError(`Image unavailable: ${reason}`, 502, { 'X-Image-Error': reason });
 }
 
 // Properly clean and decode URLs
@@ -68,7 +86,7 @@ export async function GET(request) {
     imageUrl = url.searchParams.get('url');
 
     if (!imageUrl) {
-      return new NextResponse('Missing URL parameter', { status: 400 });
+      return textError('Missing URL parameter', 400);
     }
 
     // Apply URL sanitization to fix encoding issues
@@ -79,66 +97,47 @@ export async function GET(request) {
                            (imageUrl.includes('amazonaws.com') || 
                             imageUrl.includes('prod-files-secure.s3'));
 
-    // Basic security check for allowed domains
-    const allowedDomains = [
-      'prod-files-secure.s3',
-      's3.us-west-2.amazonaws.com',
-      's3.amazonaws.com',
-      'storage.tally.so',
-      'notion.so',
-      'file.notion.so'
-    ];
-    
-    const isDomainAllowed = allowedDomains.some(domain => imageUrl.includes(domain));
-    if (!isDomainAllowed) {
-      console.warn(`Blocked image from non-allowed domain: ${imageUrl}`);
-      return new NextResponse('Invalid image source', { status: 403 });
+    // Allowed sources: S3, Notion and Tally, by exact host name (not substring),
+    // https only. Redirects are re-checked against the same list in safeFetch.
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(imageUrl);
+    } catch (error) {
+      return textError('Invalid URL', 400);
     }
-    
+    if (parsedUrl.protocol !== 'https:' || !isMediaHostAllowed(parsedUrl.hostname)) {
+      console.warn(`Blocked image from non-allowed source: ${parsedUrl.protocol}//${parsedUrl.hostname}`);
+      return textError('Invalid image source', 403);
+    }
+
     // Get the normalized URL for logging
     const normalizedUrl = getNormalizedUrl(imageUrl);
     
     // Check if we have this image cached
     const cached = await getFromCache(imageUrl);
     if (cached.cacheHit) {
-      console.log(`Cache HIT for: ${normalizedUrl.substring(0, 50)}...`);
-      return new NextResponse(cached.data, {
-        headers: {
-          'Content-Type': cached.contentType,
-          'Cache-Control': `public, max-age=${CACHE_MAX_AGE}`,
-          'X-Cache': 'HIT'
-        }
-      });
+      const hit = serveImage(cached.data, cached.contentType, 'HIT');
+      if (hit) {
+        console.log(`Cache HIT for: ${normalizedUrl.substring(0, 50)}...`);
+        return hit;
+      }
+      // Cached bytes are not an image we can serve: refetch instead.
     }
-    
-    console.log(`Cache MISS for: ${normalizedUrl.substring(0, 50)}...`);
 
-    // Parse the image URL to get host and path
-    let parsedUrl;
-    try {
-      parsedUrl = new URL(imageUrl);
-    } catch (error) {
-      console.error('Invalid URL:', imageUrl);
-      return new NextResponse('Invalid URL', { status: 400 });
-    }
+    console.log(`Cache MISS for: ${normalizedUrl.substring(0, 50)}...`);
 
     // Set up request headers (especially important for private/signed URLs)
     const requestHeaders = {
       'User-Agent': jasonConfig.proxyUserAgent,
       'Accept': 'image/*,*/*',
       'Referer': url.origin,
-      'Host': parsedUrl.host,
       'Origin': url.origin
     };
 
     // For AWS/Notion URLs, add specific headers
     if (isAwsSignedUrl) {
-      // Add AWS specific headers
-      requestHeaders['Accept-Encoding'] = 'gzip, deflate, br';
-      requestHeaders['Connection'] = 'keep-alive';
       requestHeaders['Cache-Control'] = 'no-cache';
       requestHeaders['Pragma'] = 'no-cache';
-      console.log('Handling secure AWS URL with credentials');
     }
 
     // For tally.so, add authorization if present in the original URL
@@ -162,16 +161,15 @@ export async function GET(request) {
           console.log(`Retry ${retryCount} for: ${normalizedUrl.substring(0, 50)}...`);
         }
         
-        const fetchOptions = {
+        // safeFetch: public https only, redirects re-checked against the
+        // same host list, size and time capped.
+        imageResponse = await safeFetch(parsedUrl, {
+          allowHost: isMediaHostAllowed,
           headers: requestHeaders,
-          redirect: 'follow',
-          cache: 'no-store',
-          method: 'GET',
-          credentials: 'include', // For cross-origin requests that require credentials
-        };
-        
-        imageResponse = await fetch(imageUrl, fetchOptions);
-        
+          maxBytes: MAX_UPSTREAM_BYTES,
+        });
+        imageResponse.ok = imageResponse.status >= 200 && imageResponse.status < 300;
+
         if (imageResponse.ok) {
           console.log(`Successfully fetched image: ${normalizedUrl.substring(0, 50)}... (${imageResponse.status})`);
           break;
@@ -195,6 +193,10 @@ export async function GET(request) {
         
         retryCount++;
       } catch (fetchError) {
+        // A refused URL (blocked host/address, too large) will not get better on retry.
+        if (fetchError instanceof OutboundError && fetchError.code !== 'timeout' && fetchError.code !== 'aborted') {
+          throw fetchError;
+        }
         console.error(`Fetch retry ${retryCount}/${maxRetries} failed:`, fetchError);
         retryCount++;
         
@@ -205,43 +207,41 @@ export async function GET(request) {
     }
 
     if (!imageResponse || !imageResponse.ok) {
-      console.error(`Failed to fetch image: ${imageResponse?.status} ${imageResponse?.statusText} from URL: ${normalizedUrl.substring(0, 100)}`);
+      console.error(`Failed to fetch image: ${imageResponse?.status} from URL: ${normalizedUrl.substring(0, 100)}`);
       return failureResponse(imageUrl, `upstream ${imageResponse?.status || 'error'}`);
     }
 
-    // Get content type, defaulting to JPEG if not provided
-    const contentType = imageResponse.headers.get('content-type') || 'image/jpeg';
-    
-    // Get the image data
-    const imageBuffer = Buffer.from(await imageResponse.arrayBuffer());
-    
-    // Validate that this is actually an image
-    if (!isValidImage(imageBuffer, contentType)) {
+    const imageBuffer = imageResponse.body;
+
+    // The type comes from the bytes; the upstream header only decides whether SVG is acceptable.
+    const contentType = imageContentType(imageBuffer, imageResponse.headers['content-type']);
+    if (!contentType) {
       console.error('Invalid image data received from URL:', normalizedUrl.substring(0, 100));
       return failureResponse(imageUrl, 'invalid image data');
     }
-    
+
     // Cache the image
     await saveToCache(imageUrl, imageBuffer, contentType);
 
-    // Return the image with caching headers
     return new NextResponse(imageBuffer, {
       headers: {
+        ...proxySecurityHeaders(contentType),
         'Content-Type': contentType,
         'Cache-Control': `public, max-age=${CACHE_MAX_AGE}`,
         'X-Cache': 'MISS'
       }
     });
   } catch (error) {
+    if (error instanceof OutboundError && error.code !== 'timeout' && error.code !== 'aborted') {
+      console.warn(`Image proxy refused (${error.code}): ${String(imageUrl || '').substring(0, 100)}`);
+      return textError('Invalid image source', error.code === 'too_large' ? 413 : 403);
+    }
     console.error('Image proxy error:', error);
     // imageUrl may be undefined if we threw before parsing it; guard the fallback.
     try {
       return await failureResponse(imageUrl, 'server error');
     } catch {
-      return new NextResponse('Image unavailable', {
-        status: 502,
-        headers: { 'Cache-Control': 'no-store', 'X-Image-Error': 'server error' },
-      });
+      return textError('Image unavailable', 502, { 'X-Image-Error': 'server error' });
     }
   }
 }

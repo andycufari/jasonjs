@@ -1,47 +1,50 @@
 /**
- * Generic Asset Proxy - /api/proxy
+ * Generic Asset Proxy - /api/proxy?url=https://example.com/script.js
  *
- * Proxies external assets (JS, CSS, fonts, WASM) through our domain to bypass CSP.
- * Simple pass-through with caching - no special handling needed.
+ * Serves a site's external scripts/styles/fonts (setting scripts.custom,
+ * include_css) from the site's own origin so the CSP lets them load.
  *
- * Usage: /api/proxy?url=https://example.com/script.js
+ * Security:
+ * - only scripts, styles, wasm, json and fonts, with OUR content type for the
+ *   extension (the upstream one is ignored; never HTML or SVG);
+ * - outbound call through safeFetch: public https hosts only (no private IPs,
+ *   no 169.254.169.254), redirects re-checked, size and time capped;
+ * - nosniff, no Access-Control-Allow-Origin: *;
+ * - cache per site (Host), bounded in bytes.
  *
- * For assets that need special handling, use:
- * - /api/proxy/image - Images with Notion/AWS support, validation
- * - /api/proxy/audio - Audio with range requests, format detection
+ * Media has its own routes: /api/proxy/image and /api/proxy/audio.
  */
 
 import { NextResponse } from 'next/server';
+import { safeFetch, OutboundError, outboundErrorStatus } from '@/core/security/outboundFetch';
+import {
+  ASSET_CONTENT_TYPES,
+  assetExtension,
+  createAssetCache,
+  proxyCacheKey,
+  proxySecurityHeaders,
+} from '@/core/security/proxyPolicy';
 
 export const dynamic = 'force-dynamic';
 
-// Allowed file types for generic proxy
 const ALLOWED_EXTENSIONS = [
-  '.js', '.mjs',           // Scripts
-  '.css',                   // Styles
-  '.wasm', '.data',        // WebAssembly
-  '.json',                  // Data
-  '.woff', '.woff2', '.ttf', '.otf', '.eot'  // Fonts
+  '.js', '.mjs',                              // Scripts
+  '.css',                                     // Styles
+  '.wasm', '.data',                           // WebAssembly
+  '.json',                                    // Data
+  '.woff', '.woff2', '.ttf', '.otf', '.eot',  // Fonts
 ];
+const CONTENT_TYPES = Object.fromEntries(ALLOWED_EXTENSIONS.map((ext) => [ext, ASSET_CONTENT_TYPES[ext]]));
 
-// Content type mapping
-const CONTENT_TYPES = {
-  '.js': 'application/javascript; charset=utf-8',
-  '.mjs': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.wasm': 'application/wasm',
-  '.data': 'application/octet-stream',
-  '.json': 'application/json; charset=utf-8',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-  '.ttf': 'font/ttf',
-  '.otf': 'font/otf',
-  '.eot': 'application/vnd.ms-fontobject'
-};
+const MAX_UPSTREAM_BYTES = 15 * 1024 * 1024;
+const cache = createAssetCache({ maxBytes: 48 * 1024 * 1024, maxEntryBytes: 8 * 1024 * 1024 });
 
-// In-memory cache
-const cache = new Map();
-const CACHE_TTL = 60 * 60 * 1000; // 1 hour
+function errorResponse(status, error) {
+  return NextResponse.json({ error }, {
+    status,
+    headers: { ...proxySecurityHeaders(), 'Cache-Control': 'no-store' },
+  });
+}
 
 export async function GET(request) {
   try {
@@ -49,93 +52,62 @@ export async function GET(request) {
     const targetUrl = searchParams.get('url');
 
     if (!targetUrl) {
-      return NextResponse.json({ error: 'Missing url parameter' }, { status: 400 });
+      return errorResponse(400, 'Missing url parameter');
     }
 
-    // Validate URL
     let parsedUrl;
     try {
       parsedUrl = new URL(targetUrl);
     } catch {
-      return NextResponse.json({ error: 'Invalid URL' }, { status: 400 });
+      return errorResponse(400, 'Invalid URL');
     }
 
-    // Only allow HTTPS
     if (parsedUrl.protocol !== 'https:') {
-      return NextResponse.json({ error: 'Only HTTPS URLs allowed' }, { status: 400 });
+      return errorResponse(400, 'Only HTTPS URLs allowed');
     }
 
-    // Check extension
-    const pathname = parsedUrl.pathname.toLowerCase();
-    const extension = ALLOWED_EXTENSIONS.find(ext => pathname.endsWith(ext));
-
+    const extension = assetExtension(parsedUrl.pathname, CONTENT_TYPES);
     if (!extension) {
-      return NextResponse.json(
-        { error: `File type not allowed. Use /api/proxy/image or /api/proxy/audio for media.` },
-        { status: 400 }
-      );
+      return errorResponse(400, 'File type not allowed. Use /api/proxy/image or /api/proxy/audio for media.');
     }
+    const contentType = CONTENT_TYPES[extension];
 
-    // Check cache
-    const cached = cache.get(targetUrl);
-    if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
+    const key = proxyCacheKey(request, parsedUrl.href);
+    const cached = cache.get(key);
+    if (cached) {
       return new NextResponse(cached.body, {
         status: 200,
         headers: {
+          ...proxySecurityHeaders(cached.contentType),
           'Content-Type': cached.contentType,
           'Cache-Control': 'public, max-age=3600',
-          'X-Proxy-Cache': 'HIT'
-        }
+          'X-Proxy-Cache': 'HIT',
+        },
       });
     }
 
-    // Fetch the asset
-    const response = await fetch(targetUrl, {
-      headers: {
-        'User-Agent': 'JasonJS-Proxy/1.0',
-        'Accept': '*/*'
-      }
-    });
+    const upstream = await safeFetch(parsedUrl, { maxBytes: MAX_UPSTREAM_BYTES });
 
-    if (!response.ok) {
-      return NextResponse.json(
-        { error: `Failed to fetch: ${response.status}` },
-        { status: response.status }
-      );
+    if (upstream.status < 200 || upstream.status >= 300) {
+      return errorResponse(upstream.status === 404 ? 404 : 502, `Failed to fetch: ${upstream.status}`);
     }
 
-    const body = await response.arrayBuffer();
-    const contentType = CONTENT_TYPES[extension] || 'application/octet-stream';
+    cache.set(key, upstream.body, contentType);
 
-    // Cache
-    cache.set(targetUrl, {
-      body: Buffer.from(body),
-      contentType,
-      timestamp: Date.now()
-    });
-
-    // Cleanup old entries
-    if (cache.size > 100) {
-      const now = Date.now();
-      for (const [key, value] of cache.entries()) {
-        if (now - value.timestamp > CACHE_TTL) {
-          cache.delete(key);
-        }
-      }
-    }
-
-    return new NextResponse(body, {
+    return new NextResponse(upstream.body, {
       status: 200,
       headers: {
+        ...proxySecurityHeaders(contentType),
         'Content-Type': contentType,
         'Cache-Control': 'public, max-age=3600',
         'X-Proxy-Cache': 'MISS',
-        'Access-Control-Allow-Origin': '*'
-      }
+      },
     });
-
   } catch (error) {
+    if (error instanceof OutboundError) {
+      return errorResponse(outboundErrorStatus(error.code), `Proxy refused: ${error.code}`);
+    }
     console.error('Proxy error:', error);
-    return NextResponse.json({ error: 'Proxy failed' }, { status: 500 });
+    return errorResponse(500, 'Proxy failed');
   }
 }

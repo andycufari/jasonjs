@@ -3,6 +3,8 @@ import { existsSync, mkdirSync } from 'fs';
 import { mkdir, writeFile, readFile, stat } from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
+import { safeFetch, OutboundError } from '@/core/security/outboundFetch';
+import { audioContentType, isMediaHostAllowed, proxySecurityHeaders } from '@/core/security/proxyPolicy';
 
 // Export configuration
 export const dynamic = 'force-dynamic';
@@ -10,6 +12,19 @@ export const dynamic = 'force-dynamic';
 // Cache settings
 const CACHE_MAX_AGE = 60 * 60 * 24 * 7; // 7 days in seconds
 const CACHE_DIR = path.join(process.cwd(), '.audio-cache');
+const MAX_UPSTREAM_BYTES = 200 * 1024 * 1024;
+
+// Security: this route answers from the site's own origin, so it only ever
+// answers audio/* (the upstream header is used only if it is audio/*, otherwise
+// the format comes from the bytes) and always with nosniff.
+const SAFE = proxySecurityHeaders();
+
+function textError(body, status) {
+  return new NextResponse(body, {
+    status,
+    headers: { ...SAFE, 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
+  });
+}
 
 // Ensure cache directory exists
 if (!existsSync(CACHE_DIR)) {
@@ -197,7 +212,7 @@ export async function GET(request) {
     let audioUrl = url.searchParams.get('url');
     
     if (!audioUrl) {
-      return new NextResponse('Missing URL parameter', { status: 400 });
+      return textError('Missing URL parameter', 400);
     }
 
     // Apply URL sanitization to fix encoding issues
@@ -208,20 +223,17 @@ export async function GET(request) {
                            (audioUrl.includes('amazonaws.com') || 
                             audioUrl.includes('prod-files-secure.s3'));
 
-    // Basic security check for allowed domains
-    const allowedDomains = [
-      'prod-files-secure.s3',
-      's3.us-west-2.amazonaws.com',
-      's3.amazonaws.com',
-      'storage.tally.so',
-      'notion.so',
-      'file.notion.so'
-    ];
-    
-    const isDomainAllowed = allowedDomains.some(domain => audioUrl.includes(domain));
-    if (!isDomainAllowed) {
-      console.warn(`Blocked audio from non-allowed domain: ${audioUrl}`);
-      return new NextResponse('Invalid audio source', { status: 403 });
+    // Allowed sources: S3, Notion and Tally, by exact host name (not substring),
+    // https only. Redirects are re-checked against the same list in safeFetch.
+    let parsedAudioUrl;
+    try {
+      parsedAudioUrl = new URL(audioUrl);
+    } catch {
+      return textError('Invalid URL', 400);
+    }
+    if (parsedAudioUrl.protocol !== 'https:' || !isMediaHostAllowed(parsedAudioUrl.hostname)) {
+      console.warn(`Blocked audio from non-allowed source: ${parsedAudioUrl.protocol}//${parsedAudioUrl.hostname}`);
+      return textError('Invalid audio source', 403);
     }
     
     // Get the normalized URL for logging
@@ -233,6 +245,8 @@ export async function GET(request) {
     // Check if we have this audio cached
     const cached = await getFromCache(audioUrl);
     if (cached.cacheHit) {
+      // Never trust the stored type: re-derive it (audio/* only).
+      cached.contentType = audioContentType(cached.contentType, cached.data, detectAudioFormat);
       console.log(`Cache HIT for audio: ${normalizedUrl.substring(0, 50)}...`);
       
       // If range is requested, handle partial content
@@ -243,6 +257,7 @@ export async function GET(request) {
           console.warn('Invalid range header:', rangeHeader);
           return new NextResponse(cached.data, {
             headers: {
+              ...SAFE,
               'Content-Type': cached.contentType,
               'Cache-Control': `public, max-age=${CACHE_MAX_AGE}`,
               'X-Cache': 'HIT',
@@ -264,6 +279,7 @@ export async function GET(request) {
         return new NextResponse(chunk, {
           status: 206,
           headers: {
+            ...SAFE,
             'Content-Type': cached.contentType,
             'Content-Range': `bytes ${start}-${end}/${cached.data.length}`,
             'Content-Length': chunk.length.toString(),
@@ -277,6 +293,7 @@ export async function GET(request) {
       // Return full content
       return new NextResponse(cached.data, {
         headers: {
+          ...SAFE,
           'Content-Type': cached.contentType,
           'Content-Length': cached.data.length.toString(),
           'Cache-Control': `public, max-age=${CACHE_MAX_AGE}`,
@@ -293,8 +310,6 @@ export async function GET(request) {
       // Add standard headers for AWS signed URLs when needed
       ...(isAwsSignedUrl ? {
         'Accept': '*/*',
-        'Accept-Encoding': 'gzip, deflate',
-        'Connection': 'keep-alive',
         'User-Agent': 'Mozilla/5.0 Studio Audio Proxy'
       } : {})
     };
@@ -303,24 +318,26 @@ export async function GET(request) {
     if (rangeHeader) {
       fetchHeaders['Range'] = rangeHeader;
     }
-    
-    // Use native fetch to get the audio file
-    const response = await fetch(audioUrl, { headers: fetchHeaders });
-    
+
+    // safeFetch: public https only, redirects re-checked, size and time capped.
+    const response = await safeFetch(parsedAudioUrl, {
+      allowHost: isMediaHostAllowed,
+      headers: fetchHeaders,
+      maxBytes: MAX_UPSTREAM_BYTES,
+      timeoutMs: 60000,
+    });
+
     // Handle error response
-    if (!response.ok && response.status !== 206) {
+    if (response.status < 200 || response.status >= 300) {
       console.error(`Failed to fetch audio (${response.status}): ${normalizedUrl}`);
-      throw new Error(`Failed to fetch audio: ${response.status} ${response.statusText}`);
+      throw new Error(`Failed to fetch audio: ${response.status}`);
     }
-    
-    const contentType = response.headers.get('Content-Type') || 'audio/mpeg';
-    const arrayBuffer = await response.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-    
-    // Detect audio format if the content type is generic
-    const detectedFormat = detectAudioFormat(buffer);
-    const finalContentType = contentType.includes('octet-stream') ? detectedFormat : contentType;
-    
+
+    const buffer = response.body;
+
+    // audio/* from upstream, otherwise detected from the bytes (never text/html & co.)
+    const finalContentType = audioContentType(response.headers['content-type'], buffer, detectAudioFormat);
+
     // Save to cache for future requests (only if it's a full response)
     if (response.status !== 206) {
       await saveToCache(audioUrl, buffer, finalContentType);
@@ -328,6 +345,7 @@ export async function GET(request) {
     
     // Forward the appropriate status and headers
     const headers = {
+      ...SAFE,
       'Content-Type': finalContentType,
       'Content-Length': buffer.length.toString(),
       'Cache-Control': `public, max-age=${CACHE_MAX_AGE}`,
@@ -337,7 +355,7 @@ export async function GET(request) {
     
     // If it's a partial response, forward the Content-Range header
     if (response.status === 206) {
-      headers['Content-Range'] = response.headers.get('Content-Range');
+      headers['Content-Range'] = response.headers['content-range'];
       
       return new NextResponse(buffer, {
         status: 206,
@@ -347,7 +365,11 @@ export async function GET(request) {
     
     return new NextResponse(buffer, { headers });
   } catch (error) {
+    if (error instanceof OutboundError && error.code !== 'timeout' && error.code !== 'aborted') {
+      console.warn(`Audio proxy refused (${error.code})`);
+      return textError('Invalid audio source', error.code === 'too_large' ? 413 : 403);
+    }
     console.error('Audio proxy error:', error);
-    return new NextResponse('Error fetching audio', { status: 500 });
+    return textError('Error fetching audio', 500);
   }
 } 

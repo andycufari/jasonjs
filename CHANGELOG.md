@@ -8,6 +8,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- **The asset proxies no longer serve third-party pages from the site's
+  origin (XSS on every site, SSRF).** `/api/proxy/ext/<host>/<path>` fetched
+  any https URL and, for an unknown extension, copied the upstream content
+  type, so a link to it could serve someone else's HTML as `text/html` from
+  your site's origin — with `Access-Control-Allow-Origin: *` and one memory
+  cache shared by every host. `/api/proxy/image` and `/api/proxy/audio`
+  accepted any URL that merely *contained* an allowed domain name, and audio
+  (and image, for anything with an image magic number) copied the upstream
+  content type too. All of them followed redirects to any address, the cloud
+  metadata endpoint included. Now:
+  - `ext/` proxies only `v8.js-dos.com` (what it exists for: js-dos
+    `pathPrefix`) plus `PROXY_EXT_ALLOWED_HOSTS`; anything else is 404. The
+    legacy `/api/proxy/https:/host/path` form is gone.
+  - The content type comes from the extension (`?url=`, `ext/`) or from the
+    bytes (image: PNG/JPEG/GIF/WebP/AVIF, SVG only when declared and then
+    as an attachment, plus a `sandbox` CSP on `/api/proxy/image`; audio:
+    `audio/*` only). Never HTML. Entries already in
+    the disk caches are re-typed when served.
+  - Image/audio sources are matched by exact host name (S3, `*.notion.so`,
+    `storage.tally.so`), https only.
+  - Outbound calls go through `core/security/outboundFetch.js` (`safeFetch`):
+    https on 443, no credentials in the URL, never a private, loopback,
+    link-local, CGNAT, multicast or reserved address — checked on the address
+    the socket connects to, so DNS rebinding doesn't help — redirects
+    followed by hand (max 3) and re-checked, `Authorization`/`Cookie` dropped
+    when a redirect changes host, body size and total time capped.
+  - `X-Content-Type-Options: nosniff` on every `/api/proxy/*` answer, no
+    `Access-Control-Allow-Origin: *`, and the `?url=`/`ext/` memory cache is
+    keyed by Host and bounded in bytes.
+  Tests: `tests/unit/outbound-fetch.test.mjs`, `tests/unit/proxy-routes.test.mjs`
+  (in `npm run test:unit`).
 - **`*.domain` in `allowedExternalDomains` no longer matches any host that
   merely ends the same.** `*.twilio.com` was checked with
   `endsWith('twilio.com')`, so `eviltwilio.com` passed too. It now matches

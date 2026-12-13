@@ -510,7 +510,10 @@ const TrackedButton = () => {
 1. **Script Injection**: Framework injects scripts into `<head>` during page render
 2. **Exposure Tracking**: If `expose` is set, framework tracks when globals become available
 3. **app.scripts Bridge**: `app.scripts.waitFor()` returns a promise that resolves when the global exists
-4. **CSP Proxy**: External scripts are proxied through `/api/proxy?url=...` unless `proxy: false`
+4. **CSP Proxy**: External scripts are proxied through `/api/proxy?url=...` unless `proxy: false`.
+   The proxy only fetches public `https://` hosts (no IPs of private networks) and only
+   `.js`, `.mjs`, `.css`, `.wasm`, `.data`, `.json` and font files, served with their
+   standard content type. Anything else gets a 4xx: load it directly with `proxy: false`.
 
 ## Related
 

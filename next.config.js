@@ -46,6 +46,18 @@ const nextConfig = {
           },
         ],
       },
+      // The asset proxies answer from the site's origin: never let the browser
+      // guess a type (the routes also set it; this covers Next's own answers).
+      {
+        source: '/api/proxy/:path*',
+        headers: [{ key: 'X-Content-Type-Options', value: 'nosniff' }],
+      },
+      // Images (SVG included) never run anything when opened directly. Must come
+      // after the site-wide rule: for the same header, the last matching rule wins.
+      {
+        source: '/api/proxy/image',
+        headers: [{ key: 'Content-Security-Policy', value: "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox" }],
+      },
     ];
   },
   webpack: (config, { isServer }) => {
