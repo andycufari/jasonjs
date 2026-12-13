@@ -514,6 +514,8 @@ const TrackedButton = () => {
    The proxy only fetches public `https://` hosts (no IPs of private networks) and only
    `.js`, `.mjs`, `.css`, `.wasm`, `.data`, `.json` and font files, served with their
    standard content type. Anything else gets a 4xx: load it directly with `proxy: false`.
+   It serves subresources only (`<script>`, stylesheets, fonts, `fetch`): a proxied URL
+   can't be opened as a page or registered as a service worker (403).
 
 ## Related
 
