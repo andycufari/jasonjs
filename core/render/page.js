@@ -14,6 +14,7 @@ import { extractSEOFromJSON, generateSEOHTML, generateStructuredData } from './s
 import { headers } from 'next/headers';
 import { createLogger } from '../utils/logger';
 import { resolveSite, defaultDomain } from '../sites/resolve';
+import { siteHostFromHeaders } from '../security/siteHost.js';
 import { getClientIp } from '../utils/getClientIp';
 import { runWithRequestContext } from '../utils/requestContext.js';
 import { trackVisit } from '../services/tracking/auto-track-visit';
@@ -55,17 +56,14 @@ export async function renderPage(args) {
     // logger call inside this render (Database, Components, services, etc.)
     // automatically tags @host without threading it through every function.
     const headersList = await headers();
-    const boundHost =
-        headersList.get('x-forwarded-host') ||
-        headersList.get('host') ||
-        'unknown';
+    const boundHost = siteHostFromHeaders(headersList) || 'unknown';
     return runWithRequestContext({ host: boundHost }, () => _renderPageImpl(args));
 }
 
 async function _renderPageImpl({ params, searchParams }) {
     // Check if this is from a private IP (health check)
     const headersList = await headers();
-    const host = headersList.get('x-forwarded-host') || headersList.get('host') || '';
+    const host = siteHostFromHeaders(headersList);
     const shouldLog = !isPrivateIP(host);
 
     // Get domain early for theme CSS and other uses

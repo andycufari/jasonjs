@@ -4,6 +4,7 @@ import { headers } from 'next/headers';
 import { getPageData } from './pageData';
 import { createLogger } from '../utils/logger';
 import { runWithRequestContext } from '../utils/requestContext.js';
+import { siteHostFromHeaders } from '../security/siteHost.js';
 
 const logger = createLogger('Metadata');
 
@@ -19,11 +20,9 @@ export async function generateMetadata(params) {
   // Bind host into AsyncLocalStorage so any logger call during metadata
   // generation tags @host. Mirrors the wrapper around renderPage.
   const headersList = await headers();
-  const boundHost =
-    headersList.get('x-forwarded-host') ||
-    headersList.get('host') ||
-    'unknown';
-  const proto = headersList.get('x-forwarded-proto') || 'https';
+  // Host, not a client-sent X-Forwarded-Host: it ends up in og:url / canonical.
+  const boundHost = siteHostFromHeaders(headersList) || 'unknown';
+  const proto = headersList.get('x-forwarded-proto') === 'http' ? 'http' : 'https';
   return runWithRequestContext(
     { host: boundHost },
     () => _generateMetadataImpl(params, { host: boundHost, proto })

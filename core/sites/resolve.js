@@ -6,7 +6,11 @@
 // headers come from next/headers.
 //
 // Resolution rules, applied once here and nowhere else:
-// - x-forwarded-host (first value) wins over host
+// - the Host header names the site. X-Forwarded-Host (first value) only
+//   counts when Host is localhost or a private IP literal — a reverse proxy
+//   on the same machine or network that rewrote Host
+//   (core/security/siteHost.js; middleware.js and the page renderer use the
+//   same rule)
 // - localhost and dev tunnels (ngrok, localtunnel, ...) resolve to
 //   DEFAULT_DOMAIN, falling back to jason.config.js defaultDomain —
 //   that's what makes `git clone && npm run dev` serve the demo site
@@ -16,6 +20,7 @@
 // siteId is the domain (siteId := domain everywhere in JasonJS).
 
 import jasonConfig from '../../jason.config.js';
+import { siteHostFromHeaders } from '../security/siteHost.js';
 
 const DEV_TUNNEL_PATTERNS = [
   /\.ngrok-free\.app$/,
@@ -43,7 +48,7 @@ export function defaultDomain() {
 
 async function readHostHeader(request) {
   if (request) {
-    return request.headers.get('x-forwarded-host') || request.headers.get('host') || '';
+    return siteHostFromHeaders(request.headers);
   }
 
   try {
@@ -51,7 +56,7 @@ async function readHostHeader(request) {
     // (and out of client bundles)
     const { headers } = await import('next/headers');
     const headersList = await headers();
-    return headersList.get('x-forwarded-host') || headersList.get('host') || '';
+    return siteHostFromHeaders(headersList);
   } catch {
     // Static generation / no request scope
     return '';

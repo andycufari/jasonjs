@@ -3,6 +3,7 @@ import React from 'react';
 import { renderPage } from '@/core/render/page';
 import { generateMetadata } from '@/core/render/metadata';
 import { headers } from 'next/headers';
+import { siteHostFromHeaders } from '@/core/security/siteHost';
 
 export { generateMetadata };
 
@@ -26,7 +27,7 @@ export default async function Page({ params, searchParams }) {
 
   // Check if this is from a private IP (health check)
   const headersList = await headers();
-  const host = headersList.get('x-forwarded-host') || headersList.get('host') || '';
+  const host = siteHostFromHeaders(headersList);
   const shouldLog = !isPrivateIP(host);
 
   if (shouldLog) {

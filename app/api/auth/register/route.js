@@ -303,8 +303,10 @@ export async function POST(request) {
     // For code-based auth, send verification code and return verification needed status
     if (isCodeAuth) {
       try {
-        // Build the URL from the current request to avoid hardcoding localhost
-        const protocol = request.headers.get('x-forwarded-proto') || 'http';
+        // Build the URL from the current request to avoid hardcoding localhost.
+        // X-Forwarded-Proto comes from the client too: only http or https, so it
+        // can never point this server-side fetch somewhere else.
+        const protocol = request.headers.get('x-forwarded-proto') === 'https' ? 'https' : 'http';
         const host = request.headers.get('host');
         const baseUrl = `${protocol}://${host}`;
 

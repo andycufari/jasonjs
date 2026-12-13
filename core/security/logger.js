@@ -2,6 +2,8 @@
 // Security logging system - separates security events from application logs
 // Edge Runtime compatible - uses console logging only
 
+import { siteHostFromHeaders } from './siteHost.js';
+
 class SecurityLogger {
   constructor() {
     this.logDir = process.env.SECURITY_LOG_DIR || '/opt/jasonjs/logs/security';
@@ -128,7 +130,7 @@ class SecurityLogger {
    *   where the real client IP actually lives in the request.
    */
   buildRequestContext(req) {
-    const host = req.headers.get('x-forwarded-host') || req.headers.get('host') || 'unknown';
+    const host = siteHostFromHeaders(req.headers) || 'unknown';
     const ip = this.extractIP(req);
 
     const ctx = {

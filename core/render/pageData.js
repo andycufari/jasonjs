@@ -56,10 +56,13 @@ async function fetchPageData(params, searchParams, options = {}) {
   const { processDevModeParams } = await import('../utils/devModeCache.js');
   const { headers } = await import('next/headers');
   const { getClientIp } = await import('../utils/getClientIp.js');
+  const { resolveSite } = await import('../sites/resolve');
 
-  // Get domain and client IP from headers
+  // The site is the one the page and the cache key below come from: Host, never
+  // a client-sent X-Forwarded-Host (core/security/siteHost.js). `domain` picks
+  // the .env that [[env.X]] in the database config resolves from.
   const headersList = await headers();
-  const domain = headersList.get('x-forwarded-host') || headersList.get('host') || '';
+  const { host: domain } = await resolveSite();
   const clientIp = getClientIp(headersList);
 
   // Process dev mode params (auto-enables/disables in Redis per IP)

@@ -4,6 +4,7 @@ import securityMiddleware from './core/security/securityMiddleware.js';
 import { getFunctionRewrite } from './core/routes/functionRewrites.js';
 import { defaultDomain } from './core/sites/resolve.js';
 import { isInternalHost, isLoopbackHost } from './core/security/internalHost.js';
+import { siteHostHeader } from './core/security/siteHost.js';
 
 export async function middleware(request) {
   const { pathname } = request.nextUrl;
@@ -19,16 +20,26 @@ export async function middleware(request) {
   const forwardedHost = request.headers.get('x-forwarded-host');
   const isInternal = isInternalHost(host) && (!forwardedHost || isInternalHost(forwardedHost));
 
+  // The site is the Host (core/security/siteHost.js). Whatever X-Forwarded-Host
+  // the client sent, what reaches pages, route handlers and libraries is that
+  // same site: NextAuth builds sign-in links and callback URLs from
+  // X-Forwarded-Host, and Next copies Host into it only when it is missing.
+  const siteHost = siteHostHeader(host, forwardedHost);
+  const requestHeaders = new Headers(request.headers);
+  if (siteHost) requestHeaders.set('x-forwarded-host', siteHost);
+  else requestHeaders.delete('x-forwarded-host');
+  const passOn = { request: { headers: requestHeaders } };
+
   // Early return for health checks - no logging, no processing
   if (pathname === '/health') {
-    return NextResponse.next();
+    return NextResponse.next(passOn);
   }
 
   // Handle private IP requests from load balancers (not localhost)
   if (isInternal && !isLoopbackHost(host) && pathname === '/') {
     // Redirect to health check endpoint
     url.pathname = '/api/health';
-    return NextResponse.rewrite(url);
+    return NextResponse.rewrite(url, passOn);
   }
 
   // Early return for static files - BEFORE rate limiting to avoid counting them
@@ -41,7 +52,7 @@ export async function middleware(request) {
     pathname.includes('.css.map') ||
     /\.(js|css|map|json|png|jpg|jpeg|gif|ico|svg|webp|woff|woff2|ttf|eot)$/i.test(pathname)
   ) {
-    return NextResponse.next();
+    return NextResponse.next(passOn);
   }
 
   // Reject server-side script extensions outright. JasonJS doesn't run PHP /
@@ -57,21 +68,21 @@ export async function middleware(request) {
   if (pathname === '/sitemap.xml') {
     const url = request.nextUrl.clone();
     url.pathname = '/api/sitemap';
-    return NextResponse.rewrite(url);
+    return NextResponse.rewrite(url, passOn);
   }
 
   // Handle rss.xml requests similarly
   if (pathname === '/rss.xml') {
     const url = request.nextUrl.clone();
     url.pathname = '/api/rss';
-    return NextResponse.rewrite(url);
+    return NextResponse.rewrite(url, passOn);
   }
 
   // Handle robots.txt — framework-generated with sitemap reference
   if (pathname === '/robots.txt') {
     const url = request.nextUrl.clone();
     url.pathname = '/api/robots.txt';
-    return NextResponse.rewrite(url);
+    return NextResponse.rewrite(url, passOn);
   }
 
   // Apply security middleware (only for non-private IPs and in production)
@@ -92,7 +103,7 @@ export async function middleware(request) {
   // This allows clean URLs like /llm to execute functions/llm.js
   if (!pathname.startsWith('/api') && !pathname.startsWith('/_next')) {
     // Resolve host for route lookup (strip port, handle localhost/tunnels)
-    let resolvedHost = host.split(':')[0];
+    let resolvedHost = siteHost.split(':')[0];
     if (resolvedHost === 'localhost' || resolvedHost === '127.0.0.1') {
       resolvedHost = defaultDomain() || resolvedHost;
     }
@@ -107,17 +118,17 @@ export async function middleware(request) {
           rewriteUrl.searchParams.set(key, value);
         }
       }
-      return NextResponse.rewrite(rewriteUrl);
+      return NextResponse.rewrite(rewriteUrl, passOn);
     }
   }
 
   // Allow API routes to pass through (after security checks)
   if (pathname.startsWith('/api')) {
-    return NextResponse.next();
+    return NextResponse.next(passOn);
   }
 
   // Add security headers to all responses
-  const response = NextResponse.next();
+  const response = NextResponse.next(passOn);
   addSecurityHeaders(response);
   return response;
 }

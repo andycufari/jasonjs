@@ -4,6 +4,7 @@
 // code anywhere in the async call tree can read it without threading args.
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { siteHostFromHeaders } from '../security/siteHost.js';
 
 const storage = new AsyncLocalStorage();
 
@@ -55,11 +56,11 @@ export function withRequestContext(handler) {
     let host = 'unknown';
     try {
       if (req?.headers?.get) {
-        host = req.headers.get('x-forwarded-host') || req.headers.get('host') || host;
+        host = siteHostFromHeaders(req.headers) || host;
       } else {
         const { headers } = await import('next/headers');
         const h = await headers();
-        host = h.get('x-forwarded-host') || h.get('host') || host;
+        host = siteHostFromHeaders(h) || host;
       }
     } catch {
       // headers() unavailable (e.g. static generation) — leave 'unknown'
