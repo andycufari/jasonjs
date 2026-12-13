@@ -10,7 +10,8 @@
  * - only known asset extensions, with our content type (never HTML or SVG);
  * - nosniff, no Access-Control-Allow-Origin: *;
  * - outbound call through safeFetch (public https only, redirects re-checked);
- * - cache per site (Host), bounded in bytes.
+ * - cache per site (Host), bounded in bytes;
+ * - never as a service worker (js-dos may start ordinary workers from here).
  * The old "/api/proxy/https:/host/path" form is gone (it was an open proxy).
  */
 
@@ -23,6 +24,7 @@ import {
   isExtHostAllowed,
   proxyCacheKey,
   proxySecurityHeaders,
+  refuseRequestKind,
 } from '@/core/security/proxyPolicy';
 
 export const dynamic = 'force-dynamic';
@@ -39,6 +41,11 @@ function errorResponse(status, error) {
 
 export async function GET(request, context) {
   try {
+    const refused = refuseRequestKind(request, null);
+    if (refused) {
+      return errorResponse(403, `Not allowed for this request (${refused})`);
+    }
+
     const { path: pathSegments } = await context.params;
 
     if (!pathSegments || pathSegments[0] !== 'ext') {

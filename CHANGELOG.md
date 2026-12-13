@@ -37,17 +37,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `X-Content-Type-Options: nosniff` on every `/api/proxy/*` answer, no
     `Access-Control-Allow-Origin: *`, and the `?url=`/`ext/` memory cache is
     keyed by Host and bounded in bytes.
-  Tests: `tests/unit/outbound-fetch.test.mjs`, `tests/unit/proxy-routes.test.mjs`
+  - The proxies only serve subresources: a request with a `Service-Worker`
+    header is refused (403), and `?url=` also refuses any `Sec-Fetch-Dest`
+    other than `script`, `style`, `font` or `empty`. Requests without those
+    headers (server side, curl) are unaffected.
+  - `/api/cache-image` is removed. Nothing used it, and it had the same
+    weaknesses as the media proxies.
+  Tests: `tests/unit/outbound-fetch.test.mjs`, `tests/unit/proxy-routes.test.mjs`,
+  `tests/unit/proxy-request-kind.test.mjs`, `tests/unit/cache-image-removed.test.mjs`
   (in `npm run test:unit`).
-- **The security middleware can't be skipped with `?dev=true` or
-  `X-Forwarded-Host`.** `?dev=true` on any `/api/*` URL turned the rate
-  limits, bans, threat detection and honeypots off. And the "internal
-  request" check read `X-Forwarded-Host` before `Host`; clients can send that
-  header, so a private address in it skipped the middleware too. A request
-  is now internal only when `Host` is a private address and
-  `X-Forwarded-Host`, if present, is one as well: the header can turn the
-  checks on (a proxy that rewrites `Host`), never off. Test:
-  `tests/unit/waf-bypass.test.mjs`.
+- **The security middleware can only be skipped by the server itself.** Rate
+  limits, bans, threat detection and honeypots are skipped for "internal"
+  requests (the server calling itself, health checks). Three ways in from
+  outside are closed: `?dev=true` on any `/api/*` URL; a private address in
+  `X-Forwarded-Host`, which was read before `Host`; and a `Host` *name* that
+  merely starts like a private address (`10.example.com`), because the check
+  was a regex over the text. A request is now internal only when `Host` is
+  `localhost` or a private IP literal, parsed as an address
+  (`core/security/internalHost.js`), and `X-Forwarded-Host`, if present, is
+  one as well: that header can turn the checks on (a proxy that rewrites
+  `Host`), never off. Tests: `tests/unit/waf-bypass.test.mjs`,
+  `tests/unit/waf-internal-host.test.mjs`.
 - **`*.domain` in `allowedExternalDomains` no longer matches any host that
   merely ends the same.** `*.twilio.com` was checked with
   `endsWith('twilio.com')`, so `eviltwilio.com` passed too. It now matches

@@ -10,7 +10,9 @@
  * - outbound call through safeFetch: public https hosts only (no private IPs,
  *   no 169.254.169.254), redirects re-checked, size and time capped;
  * - nosniff, no Access-Control-Allow-Origin: *;
- * - cache per site (Host), bounded in bytes.
+ * - cache per site (Host), bounded in bytes;
+ * - only as a subresource: no service worker registration (`Service-Worker`
+ *   header) and no Sec-Fetch-Dest other than script, style, font or empty.
  *
  * Media has its own routes: /api/proxy/image and /api/proxy/audio.
  */
@@ -23,6 +25,7 @@ import {
   createAssetCache,
   proxyCacheKey,
   proxySecurityHeaders,
+  refuseRequestKind,
 } from '@/core/security/proxyPolicy';
 
 export const dynamic = 'force-dynamic';
@@ -48,6 +51,11 @@ function errorResponse(status, error) {
 
 export async function GET(request) {
   try {
+    const refused = refuseRequestKind(request);
+    if (refused) {
+      return errorResponse(403, `Not allowed for this request (${refused})`);
+    }
+
     const { searchParams } = new URL(request.url);
     const targetUrl = searchParams.get('url');
 

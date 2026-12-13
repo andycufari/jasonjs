@@ -137,6 +137,27 @@ export function proxySecurityHeaders(contentType = '') {
 }
 
 // ---------------------------------------------------------------------------
+// What kind of request may use a proxy.
+// A proxied script is same-origin JS from someone else: registered as a service
+// worker it would sit in front of the site's /api/ for good. Browsers say what a
+// request is for (Service-Worker, Sec-Fetch-Dest); requests that don't say
+// (server-side, curl, old browsers) are let through.
+// ---------------------------------------------------------------------------
+export const ASSET_FETCH_DESTS = ['script', 'style', 'font', 'empty'];
+
+/** Reason to refuse the request, or null. `allowedDests` null = any destination. */
+export function refuseRequestKind(request, allowedDests = ASSET_FETCH_DESTS) {
+  const h = request?.headers;
+  if (!h?.get) return null;
+  if (h.get('service-worker') !== null) return 'service_worker';
+  const dest = (h.get('sec-fetch-dest') || '').trim().toLowerCase();
+  if (!dest) return null;
+  if (dest === 'serviceworker') return 'service_worker';
+  if (allowedDests && !allowedDests.includes(dest)) return `dest_${dest}`;
+  return null;
+}
+
+// ---------------------------------------------------------------------------
 // Per-site, byte-bounded in-memory cache for the generic proxies.
 // ---------------------------------------------------------------------------
 export function proxyCacheKey(request, targetUrl) {
