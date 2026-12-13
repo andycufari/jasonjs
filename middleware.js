@@ -32,9 +32,15 @@ export async function middleware(request) {
   const { pathname } = request.nextUrl;
   const url = request.nextUrl.clone();
 
-  // Get the actual domain from the X-Forwarded-Host header
+  // The site is the Host header (core/utils/getHost.js resolves it the same
+  // way). X-Forwarded-Host comes from the client — Cloudflare passes it through —
+  // and `X-Forwarded-Host: 10.1.1.1` used to make any request look internal and
+  // skip the security middleware. A request is internal only if the Host is a
+  // private address AND X-Forwarded-Host, when present, is one too: the header
+  // can turn the checks on (a proxy that rewrites Host), never off.
+  const host = request.headers.get('host') || '';
   const forwardedHost = request.headers.get('x-forwarded-host');
-  const host = forwardedHost || request.headers.get('host') || '';
+  const isInternal = isPrivateIP(host) && (!forwardedHost || isPrivateIP(forwardedHost));
 
   // Early return for health checks - no logging, no processing
   if (pathname === '/health') {
@@ -44,7 +50,7 @@ export async function middleware(request) {
   // Handle private IP requests from load balancers (not localhost)
   const isLocalhost = host.includes('localhost') || host.startsWith('127.') || host.startsWith('::1') || host.startsWith('::ffff:127.');
 
-  if (isPrivateIP(host) && !isLocalhost && pathname === '/') {
+  if (isInternal && !isLocalhost && pathname === '/') {
     // Redirect to health check endpoint
     url.pathname = '/api/health';
     return NextResponse.rewrite(url);
@@ -97,19 +103,13 @@ export async function middleware(request) {
   // Now only applies to actual page/API requests, not static assets
   const isDevelopment = process.env.NODE_ENV === 'development';
 
-  if (!isPrivateIP(host) && !isDevelopment) {
-    // Skip security middleware for API routes when ?dev=true is present
-    // Dev mode users need immediate access to newly added functions
-    const hasDevParam = request.nextUrl.searchParams.get('dev') === 'true' ||
-                        request.nextUrl.searchParams.get('dev') === '1';
-    const isApiRoute = pathname.startsWith('/api');
-
-    if (!(hasDevParam && isApiRoute)) {
-      const securityResponse = await securityMiddleware(request);
-      if (securityResponse) {
-        // Request was blocked by security middleware
-        return securityResponse;
-      }
+  // No query parameter skips it: `?dev=true` on /api/* used to turn off rate
+  // limits, bans, threat detection and honeypots for anyone who added it.
+  if (!isInternal && !isDevelopment) {
+    const securityResponse = await securityMiddleware(request);
+    if (securityResponse) {
+      // Request was blocked by security middleware
+      return securityResponse;
     }
   }
 

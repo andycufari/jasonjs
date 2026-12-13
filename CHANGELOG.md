@@ -39,6 +39,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     keyed by Host and bounded in bytes.
   Tests: `tests/unit/outbound-fetch.test.mjs`, `tests/unit/proxy-routes.test.mjs`
   (in `npm run test:unit`).
+- **The security middleware can't be skipped with `?dev=true` or
+  `X-Forwarded-Host`.** `?dev=true` on any `/api/*` URL turned the rate
+  limits, bans, threat detection and honeypots off. And the "internal
+  request" check read `X-Forwarded-Host` before `Host`; clients can send that
+  header, so a private address in it skipped the middleware too. A request
+  is now internal only when `Host` is a private address and
+  `X-Forwarded-Host`, if present, is one as well: the header can turn the
+  checks on (a proxy that rewrites `Host`), never off. Test:
+  `tests/unit/waf-bypass.test.mjs`.
 - **`*.domain` in `allowedExternalDomains` no longer matches any host that
   merely ends the same.** `*.twilio.com` was checked with
   `endsWith('twilio.com')`, so `eviltwilio.com` passed too. It now matches

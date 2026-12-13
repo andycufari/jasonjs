@@ -6,8 +6,7 @@
 // headers come from next/headers.
 //
 // Resolution rules, applied once here and nowhere else:
-// - x-forwarded-host (first value) wins over host, matching the proxy
-//   behavior of middleware.js and the page renderer
+// - x-forwarded-host (first value) wins over host
 // - localhost and dev tunnels (ngrok, localtunnel, ...) resolve to
 //   DEFAULT_DOMAIN, falling back to jason.config.js defaultDomain —
 //   that's what makes `git clone && npm run dev` serve the demo site

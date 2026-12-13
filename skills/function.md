@@ -394,6 +394,13 @@ https://yourdomain.com/api/myFunction?dev=true
 
 Without this, you'll test stale cached code after deploying changes.
 
+`?dev=true` only skips caches — the security middleware still runs. A function
+whose name matches a threat rule answers 403 `Request blocked by security policy`
+with or without it, and every hit counts toward an IP ban (10 strikes = 1 h).
+Avoid function names that START with `test`, `debug`, `admin`, `internal`,
+`manage`, `control`, `portal`, `console`, `exec`, `cmd`, `shell`, `hosts`, `etc`,
+`mysql`, `mongodb` or `jenkins` (rules in `core/security/threatDetection.js`).
+
 ## Sandbox Restrictions
 
 Functions run in a secure sandbox. **NOT available:**
