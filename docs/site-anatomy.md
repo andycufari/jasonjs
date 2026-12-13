@@ -40,7 +40,7 @@ Everything is optional except `pages/`.
 
 ## How a request finds a site
 
-1. The Host header (or `x-forwarded-host` behind a proxy) is matched against site folders: a request for `myapp.com` serves `sites/myapp.com/`.
+1. The Host header is matched against site folders: a request for `myapp.com` serves `sites/myapp.com/`. Behind a reverse proxy, keep the original Host; `x-forwarded-host` only counts when the proxy connects with Host `localhost` or a private IP.
 2. `localhost`, `127.0.0.1`, and dev-tunnel hosts fall back to **`DEFAULT_DOMAIN`** from `.env` — that's how you pick which site local dev serves.
 3. Unmatched hosts also fall back to `DEFAULT_DOMAIN`.
 

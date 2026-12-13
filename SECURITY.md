@@ -26,5 +26,5 @@ What *does* count, roughly in order of severity:
 
 - Set a strong `NEXTAUTH_SECRET`; without it sessions are forgeable.
 - Site functions run with server privileges — only deploy site code you trust, and treat third-party site folders like third-party npm packages.
-- Put the instance behind a reverse proxy and forward `X-Forwarded-Host` correctly; host headers select which site is served.
+- Put the instance behind a reverse proxy that passes the original `Host` header: it selects which site is served. `X-Forwarded-Host` is only honored when `Host` is `localhost` or a private IP, so a proxy that rewrites `Host` must also overwrite `X-Forwarded-Host`.
 - `settings/.env.json` files hold per-site secrets — keep them out of public forks of your site folders.

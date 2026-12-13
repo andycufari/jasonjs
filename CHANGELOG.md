@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- **Site identity is derived from `Host` only.** `resolveSite()`, the page
+  renderer (including the `.env` used for `[[env.X]]`), metadata and request
+  logs pick the site from the `Host` header. `X-Forwarded-Host` (first value)
+  is used only when `Host` is `localhost` or a private IP literal — a reverse
+  proxy on the same machine or network that rewrote `Host`
+  (`core/security/siteHost.js`) — and middleware hands that same value on as
+  `X-Forwarded-Host` to route handlers and libraries. Behind a proxy, pass
+  the original `Host` (nginx `proxy_set_header Host $host`; Caddy does it by
+  default). `X-Forwarded-Proto` is read as `http` or `https` only. Tests:
+  `node --import ./tests/unit/support/alias-loader.mjs
+  tests/unit/site-host.test.mjs`; end to end,
+  `node tests/e2e/xfh-env.e2e.mjs` after `npm run build`.
 - **The asset proxies no longer serve third-party pages from the site's
   origin (XSS on every site, SSRF).** `/api/proxy/ext/<host>/<path>` fetched
   any https URL and, for an unknown extension, copied the upstream content

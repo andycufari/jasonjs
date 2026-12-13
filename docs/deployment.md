@@ -94,7 +94,7 @@ git pull && npm ci && npm run build && pm2 restart jasonjs
 
 Run one instance, point every site's DNS at it, and let the Host header do the routing — `sites/blog.example.com/` and `sites/shop.example.com/` are two apps on one deployment.
 
-Behind a proxy, JasonJS resolves the site from `x-forwarded-host` (first value) before `host`, so the standard nginx setup just works:
+JasonJS picks the site from the `Host` header, so the proxy must pass the original one (`proxy_set_header Host $host` in nginx; Caddy does it by default). `X-Forwarded-Host` is only read when the request reaches JasonJS with `Host` set to `localhost` or a private IP — a proxy that rewrote `Host` — and then it must be set by the proxy, not passed on from the client. If your proxy connects with another name (a container name, say), pass the original `Host` instead. The standard nginx setup:
 
 ```nginx
 server {
@@ -131,7 +131,7 @@ It deploys, with caveats: the file-backed `app.db` store and local `sites/*/asse
 - [ ] `NEXTAUTH_SECRET` set to a real secret
 - [ ] `DEFAULT_DOMAIN` points at your primary site
 - [ ] `MONGODB_URI` set if you use auth or outgrow the file store
-- [ ] Reverse proxy forwards `X-Forwarded-Host` and `X-Forwarded-Proto`
+- [ ] Reverse proxy passes the original `Host` and sets `X-Forwarded-Proto`
 - [ ] `sites/*/data/` is on persistent storage (volume-mounted in Docker) and backed up
 - [ ] A rebuild path exists for component changes (`build` + restart)
 - [ ] Optional: `REDIS_URL` for distributed caching across multiple instances
