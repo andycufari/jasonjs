@@ -6,6 +6,13 @@ import { getServerSession } from 'next-auth/next';
 import { authOptions } from '../auth/[...nextauth]/route';
 import { getSite } from '@/core/sites/files';
 import { resolveSite } from '@/core/sites/resolve';
+import {
+  readBodyCapped,
+  safeUploadType,
+  sanitizeUploadPath,
+  uploadMaxBytes,
+  UploadTooLargeError,
+} from '@/core/security/uploadPolicy';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 
 /**
@@ -13,6 +20,11 @@ import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
  *
  * Handles file uploads server-side to avoid CORS issues
  * All uploads are automatically tenant-isolated using siteId
+ *
+ * Without a session the upload is still accepted (visitor forms may rely on
+ * it), but only for a real site (no `public-<host>` keys for any Host), up to
+ * UPLOAD_MAX_MB, and stored so that opening it never renders a page: see
+ * core/security/uploadPolicy.js. Every upload is logged with auth=session|anonymous.
  */
 
 // S3 Configuration
@@ -66,22 +78,36 @@ export async function POST(request) {
     // 1. Resolve the site from the request
     const { host } = await resolveSite(request);
 
-    // 2. Parse FormData to get the file
-    const formData = await request.formData();
+    // 2. Read the body with a size cap BEFORE parsing it (formData() would
+    //    buffer any size), then parse the FormData from that buffer.
+    const maxBytes = uploadMaxBytes();
+    let formData;
+    try {
+      const body = await readBodyCapped(request, maxBytes);
+      formData = await new Response(body, {
+        headers: { 'content-type': request.headers.get('content-type') || '' },
+      }).formData();
+    } catch (error) {
+      if (error instanceof UploadTooLargeError) {
+        return addCorsHeaders(NextResponse.json({ error: error.message, success: false }, { status: 413 }));
+      }
+      return addCorsHeaders(NextResponse.json({ error: 'Expected multipart/form-data with a file', success: false }, { status: 400 }));
+    }
     const file = formData.get('file');
-    const fileName = formData.get('fileName') || file?.name;
+    const fileName = String(formData.get('fileName') || file?.name || 'file');
     const fileType = formData.get('fileType') || file?.type;
-    const path = formData.get('path') || 'uploads';
+    const path = sanitizeUploadPath(formData.get('path') || 'uploads');
 
-    if (!file) {
+    if (!file || typeof file === 'string' || typeof file.arrayBuffer !== 'function') {
       return addCorsHeaders(NextResponse.json(
         { error: 'No file provided' },
         { status: 400 }
       ));
     }
 
-    // 3. Determine siteId from host or session
+    // 3. Determine siteId from session, or from the site this Host serves
     let finalSiteId;
+    let auth = 'anonymous';
 
     // Check for authenticated session first
     const session = await getServerSession(await authOptions());
@@ -89,21 +115,23 @@ export async function POST(request) {
     if (session?.user && (session.user.startupId || session.user.siteId)) {
       // Use session siteId if available
       finalSiteId = session.user.startupId || session.user.siteId;
+      auth = 'session';
     } else {
-      // For public uploads, get site info from host
+      // Public upload: only for a site this box serves. The key prefix stays
+      // `public-<host>`, as before: getSite() returns the site with `_id`, so
+      // the old `site.id` branch never matched and every anonymous upload
+      // already went there. What changes is that a Host that is not a site
+      // (e.g. a made-up name under a wildcard DNS record) no longer gets one.
       const site = await getSite(host);
-      if (site && site.id) {
-        finalSiteId = site.id;
-      } else {
-        // Fallback to host-based ID for sites without database entries
+      if (site) {
         finalSiteId = `public-${host.replace(/[^a-zA-Z0-9]/g, '-')}`;
       }
     }
 
     if (!finalSiteId) {
       return addCorsHeaders(NextResponse.json(
-        { error: 'Unable to determine site ID' },
-        { status: 400 }
+        { error: 'Unknown site', success: false },
+        { status: 404 }
       ));
     }
 
@@ -115,6 +143,10 @@ export async function POST(request) {
     const randomId = Math.random().toString(36).substr(2, 9);
     const sanitizedFileName = fileName.replace(/[^a-zA-Z0-9.-]/g, '_');
     const key = `${finalSiteId}/${path}/${timestamp}_${randomId}_${sanitizedFileName}`;
+
+    // What the bucket will answer: the client's type only for media/PDF/text;
+    // anything that could render as a page is stored as a download.
+    const stored = safeUploadType(fileType, sanitizedFileName);
 
     // 6. Upload to S3
     const client = getS3Client();
@@ -134,12 +166,14 @@ export async function POST(request) {
       Bucket: S3_CONFIG.bucket,
       Key: key,
       Body: buffer,
-      ContentType: fileType,
+      ContentType: stored.contentType,
+      ...(stored.contentDisposition ? { ContentDisposition: stored.contentDisposition } : {}),
       Metadata: {
         'upload-source': 'jasonjs-framework',
         'upload-time': new Date().toISOString(),
         'original-name': sanitizeMetadata(fileName), // Sanitized filename
-        'site-id': finalSiteId
+        'site-id': finalSiteId,
+        'upload-auth': auth
       }
       // Note: ACL removed as bucket doesn't support ACLs
       // Files will be public based on bucket policy instead
@@ -151,7 +185,7 @@ export async function POST(request) {
     const publicUrl = `${S3_CONFIG.baseUrl}/${key}`;
 
     // 8. Log upload for security monitoring
-    console.log(`File uploaded successfully for site ${finalSiteId}: ${fileName} -> ${key}`);
+    console.log(`[upload] site=${finalSiteId} auth=${auth} bytes=${buffer.length} type=${stored.contentType}${stored.contentDisposition ? ' attachment' : ''} key=${key}`);
 
     return addCorsHeaders(NextResponse.json({
       success: true,
@@ -159,7 +193,7 @@ export async function POST(request) {
         key,
         publicUrl,
         fileName,
-        fileType,
+        fileType: stored.contentType,
         fileSize: buffer.length,
         uploadedAt: new Date().toISOString()
       }
