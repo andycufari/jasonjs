@@ -12,13 +12,17 @@
  * - nosniff, no Access-Control-Allow-Origin: *;
  * - cache per site (Host), bounded in bytes;
  * - only as a subresource: no service worker registration (`Service-Worker`
- *   header) and no Sec-Fetch-Dest other than script, style, font or empty.
+ *   header) and no Sec-Fetch-Dest other than script, style, font or empty;
+ * - only URLs the page renderer minted for this site: `sig` is an HMAC of the
+ *   site host and the target URL (core/security/proxySignature.js).
  *
  * Media has its own routes: /api/proxy/image and /api/proxy/audio.
  */
 
 import { NextResponse } from 'next/server';
 import { safeFetch, OutboundError, outboundErrorStatus } from '@/core/security/outboundFetch';
+import { verifyProxyTarget } from '@/core/security/proxySignature';
+import { resolveSite } from '@/core/sites/resolve';
 import {
   ASSET_CONTENT_TYPES,
   assetExtension,
@@ -61,6 +65,11 @@ export async function GET(request) {
 
     if (!targetUrl) {
       return errorResponse(400, 'Missing url parameter');
+    }
+
+    const { host: siteHost } = await resolveSite(request);
+    if (!verifyProxyTarget(siteHost, targetUrl, searchParams.get('sig'))) {
+      return errorResponse(403, 'Not allowed: this URL was not issued by this site');
     }
 
     let parsedUrl;

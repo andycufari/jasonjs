@@ -6,6 +6,7 @@ import { getComponents } from './componentRegistry';
 import { getPageData } from './pageData';
 import { getTheme } from '../render/getTheme';
 import { getScripts } from '../render/getScripts';
+import { signedProxyPath } from '../security/proxySignature.js';
 import { getFile } from '@/core/sites/files';
 import ClientErrorBoundary from '@/components/system/ClientErrorBoundary';
 import { authMiddleware, authorizeUser } from '@/core/auth/middleware';
@@ -420,7 +421,7 @@ async function _renderPageImpl({ params, searchParams }) {
     const componentRegistry = await getComponents(page, isDev);
 
     // 5. SEO: Process scripts, fonts, and external CSS
-    const scripts = getScripts(page.scripts || {});
+    const scripts = getScripts(page.scripts || {}, { host: domain });
 
     // Debug: Log fonts configuration in dev mode
     if (isDev && shouldLog) {
@@ -440,10 +441,11 @@ async function _renderPageImpl({ params, searchParams }) {
     }
     
     // Process include_css array for external CSS files
-    // Proxy external URLs to bypass CSP restrictions
+    // Proxy external URLs to bypass CSP restrictions (signed for this site:
+    // /api/proxy?url= only serves URLs the renderer minted)
     const cssLinks = (page.include_css || []).map((cssUrl, index) => {
         const href = cssUrl.startsWith('https://')
-            ? `/api/proxy?url=${encodeURIComponent(cssUrl)}`
+            ? signedProxyPath(cssUrl, domain)
             : cssUrl;
         return (
             <link

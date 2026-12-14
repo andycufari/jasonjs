@@ -2,21 +2,29 @@
 import React from 'react';
 import Script from 'next/script';
 import GAPageviews from '../../components/system/GAPageviews.jsx';
+import { signedProxyPath } from '../security/proxySignature.js';
 
 /**
- * Convert external URL to proxied URL to bypass CSP restrictions
+ * Convert external URL to proxied URL to bypass CSP restrictions.
+ * The URL is signed for this site (core/security/proxySignature.js): the proxy
+ * only serves URLs the renderer minted.
  * @param {string} url - External URL
+ * @param {string} host - Site host the page is rendered for
  * @returns {string} Proxied URL
  */
-function proxyUrl(url) {
+function proxyUrl(url, host) {
   // Only proxy external https URLs
   if (url && url.startsWith('https://')) {
-    return `/api/proxy?url=${encodeURIComponent(url)}`;
+    return signedProxyPath(url, host);
   }
   return url;
 }
 
-export function getScripts(scriptsConfig) {
+/**
+ * @param {object} scriptsConfig - page.scripts
+ * @param {{host?: string}} [opts] - host: the site the page is rendered for (signs proxied URLs)
+ */
+export function getScripts(scriptsConfig, { host = '' } = {}) {
   const scripts = [];
 
   // Collect exposed scripts for app.scripts bridge
@@ -150,7 +158,7 @@ mixpanel.init('${scriptsConfig.mixpanel}');`
       if (script.src) {
         // External script - proxy through our API to bypass CSP unless proxy: false
         // Use proxy: false when the domain is whitelisted in next.config.js CSP
-        const scriptSrc = script.proxy === false ? script.src : proxyUrl(script.src);
+        const scriptSrc = script.proxy === false ? script.src : proxyUrl(script.src, host);
         scripts.push(
           <script
             key={`custom-script-${index}`}

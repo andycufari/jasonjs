@@ -11,8 +11,10 @@ import assert from 'node:assert/strict';
 const generic = await import('../../app/api/proxy/route.js');
 const ext = await import('../../app/api/proxy/[...path]/route.js');
 
-const TARGET = encodeURIComponent('https://127.0.0.1/x.js');
-const get = (headers) => generic.GET(new Request(`https://example.org/api/proxy?url=${TARGET}`, { headers: { host: 'example.org', ...headers } }));
+// Signed like the renderer does (tests/unit/proxy-signature.test.mjs), so the
+// kind check is the only thing that can refuse before the outbound call.
+const { signedProxyPath } = await import('../../core/security/proxySignature.js');
+const get = (headers) => generic.GET(new Request(`https://example.org${signedProxyPath('https://127.0.0.1/x.js', 'example.org')}`, { headers: { host: 'example.org', ...headers } }));
 const errorOf = async (res) => (await res.json()).error || '';
 
 for (const [headers, label] of [

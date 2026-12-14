@@ -110,7 +110,9 @@ for (const [segments, status, label] of [
 assert.equal(typeof ext.OPTIONS, 'undefined', 'no wildcard CORS preflight handler');
 
 // ---- /api/proxy?url= -----------------------------------------------------
-const genericGet = (target) => generic.GET(req(`https://cm64.io/api/proxy?url=${encodeURIComponent(target)}`));
+// Signed like the renderer does, so the checks after the signature run (tests/unit/proxy-signature.test.mjs).
+const { signedProxyPath } = await import('../../core/security/proxySignature.js');
+const genericGet = (target) => generic.GET(req(`https://cm64.io${signedProxyPath(target, 'cm64.io')}`));
 for (const [target, status, label] of [
   ['https://example.com/', 400, 'html page (no asset extension)'],
   ['https://evil.com/x.html', 400, 'html'],

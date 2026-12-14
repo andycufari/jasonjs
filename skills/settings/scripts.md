@@ -516,6 +516,9 @@ const TrackedButton = () => {
    standard content type. Anything else gets a 4xx: load it directly with `proxy: false`.
    It serves subresources only (`<script>`, stylesheets, fonts, `fetch`): a proxied URL
    can't be opened as a page or registered as a service worker (403).
+   The framework signs each proxied URL for the site that renders it (`&sig=`): only the
+   `src` of `scripts.custom` and the entries of `include_css` go through the proxy. A
+   `/api/proxy?url=` link written by hand, or copied from another site, gets a 403.
 
 ## Related
 
