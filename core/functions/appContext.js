@@ -22,59 +22,15 @@ import { createCache, CacheTTL } from '@/core/utils/cache';
 import { getEmailService } from '@/core/services/email';
 import appLog, { setSiteContext } from '@/core/utils/appLog';
 import analyticsTracker from '@/core/services/tracking/analytics';
-import axios from 'axios';
-import { checkCurlUrl } from './curlGuard.js';
+import { simpleCURL } from './curlTransport.js';
 import { createAppCrypto } from './appCrypto.js';
 
 // ============================================
 // External HTTP (app.CURL) — SSRF-safe fetch
 // ============================================
 
-/**
- * Secure CURL implementation with domain allowlist.
- * Validation (allowlist + SSRF blocks) lives in ./curlGuard.js
- */
-async function simpleCURL(url, params = {}, method = 'GET', auth = null, settings = {}) {
-  const blocked = checkCurlUrl(url, settings);
-  if (blocked) {
-    return { response: null, status: null, error: blocked };
-  }
-
-  const config = {
-    method: method.toUpperCase(),
-    url: url,
-    headers: { 'User-Agent': 'JasonJS-Framework/1.0' },
-    timeout: 30000,
-    maxRedirects: 5,
-  };
-
-  if (auth) {
-    if (typeof auth === 'string') {
-      config.headers['Authorization'] = `Bearer ${auth}`;
-    } else if (auth.username && auth.password) {
-      config.auth = auth;
-    } else if (auth.token) {
-      config.headers['Authorization'] = `Bearer ${auth.token}`;
-    }
-  }
-
-  if (['POST', 'PUT', 'PATCH'].includes(config.method)) {
-    config.data = params;
-  } else {
-    config.params = params;
-  }
-
-  try {
-    const response = await axios(config);
-    return { response: response.data, status: response.status, error: null };
-  } catch (error) {
-    return {
-      response: error.response ? error.response.data : null,
-      status: error.response ? error.response.status : null,
-      error: error.message
-    };
-  }
-}
+// app.CURL / sendWebhook: simpleCURL in ./curlTransport.js (allowlist from
+// ./curlGuard.js; public addresses only, redirects re-checked).
 
 // ============================================
 // Status codes

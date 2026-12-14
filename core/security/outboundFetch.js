@@ -120,9 +120,10 @@ const BLOCKED_NAME = /(^|\.)(localhost|local|internal|localdomain|home\.arpa)$/;
 
 /**
  * Validate a URL before any network call.
+ * `anyPort`: accept a port other than 443 (app.CURL); the proxies leave it off.
  * @returns {{ok: true, url: URL, hostname: string} | {ok: false, reason: string}}
  */
-export function checkOutboundUrl(input, { allowHost } = {}) {
+export function checkOutboundUrl(input, { allowHost, anyPort = false } = {}) {
   let url;
   try {
     url = new URL(input instanceof URL ? input.href : String(input));
@@ -131,7 +132,9 @@ export function checkOutboundUrl(input, { allowHost } = {}) {
   }
   if (url.protocol !== 'https:') return { ok: false, reason: 'https_only' };
   if (url.username || url.password) return { ok: false, reason: 'credentials_in_url' };
-  if (url.port && url.port !== '443') return { ok: false, reason: 'port_not_allowed' };
+  // The proxies only need :443. app.CURL may call an API on another port: the
+  // address check below and the socket's lookup still keep it off private ones.
+  if (!anyPort && url.port && url.port !== '443') return { ok: false, reason: 'port_not_allowed' };
 
   let hostname = url.hostname.toLowerCase();
   if (hostname.startsWith('[') && hostname.endsWith(']')) hostname = hostname.slice(1, -1);
