@@ -30,6 +30,10 @@ class SecurityBanTracker {
     // Config
     this.threshold = parseInt(process.env.SECURITY_BAN_THRESHOLD, 10) || 10;
     this.banDuration = parseInt(process.env.SECURITY_BAN_DURATION_MS, 10) || 60 * 60 * 1000; // 1 hour
+    // Warnings only add up within this window (fixed, from the first one).
+    // They used to live as long as one more arrived within the hour, so a
+    // shared IP (a school, an office) slowly collected its way to a ban.
+    this.window = parseInt(process.env.SECURITY_BAN_WINDOW_MS, 10) || 10 * 60 * 1000; // 10 minutes
   }
 
   /**
@@ -44,7 +48,9 @@ class SecurityBanTracker {
     // Already banned — skip counting
     if (this.isBanned(ip)) return false;
 
-    const record = this.warnings.get(ip) || { count: 0, firstSeen: Date.now(), events: [] };
+    const now = Date.now();
+    let record = this.warnings.get(ip);
+    if (!record || now - record.firstSeen > this.window) record = { count: 0, firstSeen: now, events: [] };
     record.count++;
     // Keep last 5 event types for diagnostics
     if (record.events.length < 5) record.events.push(event);
@@ -69,7 +75,7 @@ class SecurityBanTracker {
 
     // Also propagate to rate limiter and threat detector so all layers block
     requestRateLimiter.blockIP(ip, this.banDuration);
-    threatDetector.blockIP(ip);
+    threatDetector.blockIP(ip, this.banDuration);
 
     securityLogger.critical('auto_banned_ip', {
       ip,
@@ -214,7 +220,7 @@ export async function securityMiddleware(request) {
     const honeypotRate = requestRateLimiter.check(ip, 'suspicious');
 
     if (!honeypotRate.allowed) {
-      threatDetector.blockIP(ip);
+      threatDetector.blockIP(ip, banTracker.banDuration);
     }
 
     // Return fake response to waste attacker's time
@@ -405,7 +411,7 @@ export { banTracker };
  * Manually block an IP
  */
 export function blockIP(ip, duration) {
-  threatDetector.blockIP(ip);
+  threatDetector.blockIP(ip, duration);
   requestRateLimiter.blockIP(ip, duration);
   securityLogger.critical('manual_ip_block', { ip, duration });
 }

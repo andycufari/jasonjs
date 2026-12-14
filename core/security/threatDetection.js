@@ -84,10 +84,13 @@ class ThreatDetector {
       'import'
     ];
 
-    // Known malicious IP patterns (can be updated dynamically)
-    this.blockedIPs = new Set([
-      // Add known malicious IPs here
-      // '18.233.109.105', // Example from logs - AWS scanner
+    // Blocked IPs → until (ms epoch; Infinity = until unblocked or restart).
+    // Bans from the security middleware expire with its ban duration: a Set
+    // here used to keep an IP blocked until the process restarted, and every
+    // request from it re-banned it (a school or office behind one IP stayed
+    // out for good).
+    this.blockedIPs = new Map([
+      // Add known malicious IPs here: ['18.233.109.105', Infinity],
     ]);
 
     // IP ranges (CIDR notation support would go here)
@@ -156,7 +159,13 @@ class ThreatDetector {
    * Check if IP is blocked
    */
   isBlockedIP(ip) {
-    return this.blockedIPs.has(ip);
+    const until = this.blockedIPs.get(ip);
+    if (until === undefined) return false;
+    if (Date.now() >= until) {
+      this.blockedIPs.delete(ip);
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -232,10 +241,11 @@ class ThreatDetector {
    * Add IP to blocklist. Refuses infra/private IPs — banning the ALB or a
    * VPC address would 403 every legitimate user behind it.
    */
-  blockIP(ip) {
+  blockIP(ip, durationMs) {
     if (!this.isPublicIP(ip)) return;
-    this.blockedIPs.add(ip);
-    console.log(`[THREAT-DETECTION] Added IP to blocklist: ${ip}`);
+    const until = Number.isFinite(durationMs) && durationMs > 0 ? Date.now() + durationMs : Infinity;
+    this.blockedIPs.set(ip, until);
+    console.log(`[THREAT-DETECTION] Added IP to blocklist: ${ip}${until === Infinity ? '' : ` until ${new Date(until).toISOString()}`}`);
   }
 
   /**
@@ -250,7 +260,7 @@ class ThreatDetector {
    * Get current blocklist
    */
   getBlocklist() {
-    return Array.from(this.blockedIPs);
+    return Array.from(this.blockedIPs.keys()).filter((ip) => this.isBlockedIP(ip));
   }
 
   /**
