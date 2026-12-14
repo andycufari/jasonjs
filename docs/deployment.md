@@ -73,13 +73,15 @@ git clone <your fork> && cd jasonjs
 npm ci
 cp .env.example .env   # edit it
 npm run build
-npm run start
+npm run start -- -H 127.0.0.1
 ```
+
+`-H 127.0.0.1` makes Next listen on loopback only: with the reverse proxy (or a Cloudflare tunnel) on the same machine, nothing else needs to reach port 3000, and anything that could — another host in the network, a firewall rule left open — would talk to Next directly, past the proxy and with any `Host`. Leave it out in Docker, where the container has to listen on every interface for its port mapping (publish it as `127.0.0.1:3000:3000` instead).
 
 Keep it alive with your process manager of choice, e.g. pm2:
 
 ```bash
-pm2 start npm --name jasonjs -- run start
+pm2 start npm --name jasonjs -- run start -- -H 127.0.0.1
 ```
 
 Deploy loop:
@@ -132,6 +134,7 @@ It deploys, with caveats: the file-backed `app.db` store and local `sites/*/asse
 - [ ] `DEFAULT_DOMAIN` points at your primary site
 - [ ] `MONGODB_URI` set if you use auth or outgrow the file store
 - [ ] Reverse proxy passes the original `Host` and sets `X-Forwarded-Proto`
+- [ ] Next listens on 127.0.0.1 when the proxy is on the same machine (`-H 127.0.0.1`); port 3000 is not reachable from outside
 - [ ] `sites/*/data/` is on persistent storage (volume-mounted in Docker) and backed up
 - [ ] A rebuild path exists for component changes (`build` + restart)
 - [ ] Optional: `REDIS_URL` for distributed caching across multiple instances
