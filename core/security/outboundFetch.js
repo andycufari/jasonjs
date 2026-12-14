@@ -108,8 +108,15 @@ export function isBlockedAddress(address) {
   if (family === 4) return blockList.check(ip, 'ipv4');
   if (family === 6) {
     const lower = ip.toLowerCase();
+    // Only global unicast (2000::/3). Everything outside it is refused: loopback,
+    // unspecified, IPv4-mapped and -translated (::ffff:a.b.c.d, ::ffff:0:a.b.c.d),
+    // IPv4-compatible, NAT64 (64:ff9b::/96 and the local-use 64:ff9b:1::/48),
+    // discard, unique local (AWS IMDS is fd00:ec2::254), link-local, multicast.
+    const g = expandIPv6(lower);
+    if (g.length !== 8 || g.some((n) => Number.isNaN(n))) return true;
+    if ((g[0] & 0xe000) !== 0x2000) return true;
     if (/^2001:0{0,4}:/.test(lower)) return true; // Teredo 2001::/32
-    const v4 = embeddedIPv4(lower);
+    const v4 = embeddedIPv4(lower);               // 6to4 2002::/16 carries an IPv4
     if (v4 && blockList.check(v4, 'ipv4')) return true;
     return blockList.check(lower, 'ipv6');
   }

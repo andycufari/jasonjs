@@ -33,10 +33,14 @@ for (const ip of [
   '0.0.0.0', '224.0.0.1', '255.255.255.255', '::1', '::', 'fd00:ec2::254', 'fe80::1', 'ff02::1',
   '::ffff:127.0.0.1', '::ffff:a9fe:a9fe', '::ffff:169.254.169.254', '64:ff9b::a9fe:a9fe', '2002:a9fe:a9fe::1',
   '2001:0:4136:e378::1', '[::1]', 'fe80::1%en0', 'not-an-ip', '',
+  // outside 2000::/3: IPv4-translated, local-use NAT64, IPv4-mapped (even of a
+  // public address), IPv4-compatible, discard, ULA / AWS IMDS over IPv6
+  '::ffff:0:7f00:1', '[::ffff:0:7f00:1]', '64:ff9b:1::7f00:1', '[64:ff9b:1::7f00:1]', '64:ff9b::7f00:1',
+  '::ffff:1.1.1.1', '::7f00:1', '::808:808', '100::1', 'fd00:ec2::254', 'fc00::1', '4000::1', 'e000::1',
 ]) {
   assert.equal(isBlockedAddress(ip), true, `blocked: ${ip}`);
 }
-for (const ip of ['93.184.215.14', '1.1.1.1', '54.242.38.252', '2606:4700:4700::1111', '::ffff:1.1.1.1', '2002:0101:0101::1']) {
+for (const ip of ['93.184.215.14', '1.1.1.1', '54.242.38.252', '2606:4700:4700::1111', '2a00:1450:4001:81c::200e', '3fff:ffff::1', '2002:0101:0101::1']) {
   assert.equal(isBlockedAddress(ip), false, `public: ${ip}`);
 }
 
@@ -51,6 +55,8 @@ assert.equal(reason('https://2852039166/'), 'blocked_address', 'decimal IPv4 = 1
 assert.equal(reason('https://0xa9.0xfe.0xa9.0xfe/'), 'blocked_address', 'hex IPv4');
 assert.equal(reason('https://127.1/'), 'blocked_address', 'short IPv4');
 assert.equal(reason('https://[::ffff:a9fe:a9fe]/'), 'blocked_address', 'mapped IPv6 literal');
+assert.equal(reason('https://[::ffff:0:7f00:1]/'), 'blocked_address', 'IPv4-translated literal');
+assert.equal(reason('https://[64:ff9b:1::7f00:1]/'), 'blocked_address', 'local-use NAT64 literal');
 assert.equal(reason('https://[fd00:ec2::254]/'), 'blocked_address', 'IMDS over IPv6');
 assert.equal(reason('https://localhost/x.js'), 'blocked_host');
 assert.equal(reason('https://foo.localhost/x.js'), 'blocked_host');
