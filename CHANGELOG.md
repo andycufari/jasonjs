@@ -8,6 +8,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- **`/_next/image` no longer fetches remote images itself (blind SSRF).** The
+  optimizer fetched any https URL (`remotePatterns` hostname `'**'`) with the
+  global `fetch`, following redirects to any address without looking at the
+  IP: a public URL redirecting to `127.0.0.1:3000` or `169.254.169.254`
+  reached the server itself or cloud metadata, with the status as an oracle.
+  `middleware.js` now rewrites an absolute `url` to
+  `/api/proxy/remote-image?url=…` (relative ones are untouched), which goes
+  through `safeFetch` (public addresses only, every redirect re-checked, 443,
+  25 MB, 20 s, 8 concurrent downloads) and only answers image bytes. In
+  production `remotePatterns` is `[]` and `domains` is gone, so a request that
+  skipped the rewrite fails closed; `next dev` keeps `'**'`. Any public https
+  host still works. Tests: `tests/unit/next-image-ssrf.test.mjs`; end to end,
+  `node tests/e2e/security-second.e2e.mjs` after `npm run build`.
+- **`app.CURL` and `utils.sendWebhook` only connect to public addresses, also
+  after a redirect.** The `allowedExternalDomains` allowlist was checked on
+  the URL text only, so a listed name resolving to a private or metadata
+  address, or a listed URL redirecting to one, was fetched. They now go
+  through `core/functions/curlTransport.js`: the socket's DNS lookup refuses
+  private, loopback, link-local and reserved addresses (no rebinding), literal
+  ones are refused in any notation, every redirect is re-checked (https, public
+  address; max 5) and no proxy from the environment is used. The allowlist and
+  its messages are unchanged. Tests: `tests/unit/curl-transport.test.mjs`.
+- **`/api/proxy?url=` only serves URLs the renderer issued for that site.**
+  `getScripts` (`scripts.custom`) and `include_css` emit
+  `/api/proxy?url=…&sig=…`, an HMAC-SHA256 of the site host and the URL
+  (`core/security/proxySignature.js`; key derived from `PROXY_URL_SECRET`,
+  else `NEXTAUTH_SECRET`/`WEBAPP_AUTH_SECRET`/`JASONJS_ENCRYPTION_KEY`, else a
+  per-process random key). Without a valid signature for the request's site
+  the proxy answers 403, so it can't be pointed at an arbitrary script and
+  used as a same-origin gadget. Tests: `tests/unit/proxy-signature.test.mjs`.
+- **Image and audio proxies: known S3 buckets only, and bounded caches.**
+  `/api/proxy/image` and `/api/proxy/audio` accepted any S3 bucket. They now
+  accept Notion's (`prod-files-secure`, `secure.notion-static.com`),
+  `cm64-ss-public`, `S3_BUCKET_NAME` and `PROXY_MEDIA_BUCKETS`, plus
+  `*.notion.so` and `storage.tally.so`, redirects included. The disk caches
+  have a size cap with LRU eviction (`PROXY_IMAGE_CACHE_MAX_MB`,
+  `PROXY_AUDIO_CACHE_MAX_MB`, 2048 each), downloads go through a bounded queue
+  (503 when full), audio is streamed from disk with `Range` support instead of
+  read into memory, and its upstream limit is 100 MB (was 200). The Notion
+  transformers only rewrite URLs the proxy accepts; other hosts are linked
+  directly. Tests: `tests/unit/media-limits.test.mjs`.
+- **A service worker planted under `/api/` unregisters itself.** Before the
+  proxy fix, `/api/proxy*` answered `application/javascript` from the site's
+  origin for any URL, so a service worker could have been registered from
+  there. A request with `Service-Worker: script` (or `Sec-Fetch-Dest:
+  serviceworker`) under `/api/` now gets a worker that unregisters itself and
+  reloads its pages (a 403 would leave the old one installed). Tests:
+  `tests/unit/service-worker-kill.test.mjs`.
+- **`POST /api/upload`: size cap, real sites only, nothing that renders.**
+  Uploads without a session are still accepted, but the body is capped
+  (`UPLOAD_MAX_MB`, 50) before parsing (413); a Host that is not a site gets
+  404 instead of a `public-<host>` folder; HTML, XML, JavaScript and similar
+  types are stored as `application/octet-stream` with `Content-Disposition:
+  attachment`, SVG keeps its type but as attachment, and other non-media types
+  download too (images, audio, video, PDF and text are unchanged); `path` is
+  reduced to safe segments; every upload is logged with
+  `auth=session|anonymous`. Tests: `tests/unit/upload-policy.test.mjs`.
+- **Docs: listen on 127.0.0.1 behind a same-machine proxy.**
+  `docs/deployment.md` now runs `npm run start -- -H 127.0.0.1` for bare-VPS
+  setups, so port 3000 isn't reachable past the proxy. `npm run start` itself
+  is unchanged (Docker needs every interface).
 - **Site identity is derived from `Host` only.** `resolveSite()`, the page
   renderer (including the `.env` used for `[[env.X]]`), metadata and request
   logs pick the site from the `Host` header. `X-Forwarded-Host` (first value)

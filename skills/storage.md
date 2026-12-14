@@ -299,7 +299,8 @@ Files stored in database:
 
 | ❌ Don't | ✅ Do |
 |----------|-------|
-| Upload without size limit | Always set `maxSize` |
+| Upload without size limit | Always set `maxSize` (the server also caps the body: `UPLOAD_MAX_MB`, 50) |
+| Expect an uploaded `.html`/`.svg` to open as a page | Anything that could render (HTML, XML, JS, SVG…) is stored as a download (`Content-Disposition: attachment`); images, audio, video, PDF and text open normally |
 | Use raw S3 URLs | Use `app.helpers.createAssetUrl()` for CDN |
 | Store file buffers in DB | Store URL/key reference only |
 | Delete file without DB record | Clean up both together |

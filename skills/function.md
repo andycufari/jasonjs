@@ -135,7 +135,8 @@ await app.utils.sendEmail({
   text: 'Hello'  // Optional fallback
 });
 
-// EXTERNAL API (requires "allowedExternalDomains": [...] inside settings/general.json; HTTPS only)
+// EXTERNAL API (requires "allowedExternalDomains": [...] inside settings/general.json; HTTPS only;
+// never private/loopback/metadata addresses, also after a redirect — max 5 redirects)
 const result = await app.CURL(
   'https://api.example.com/data',
   { query: 'test' },  // params
