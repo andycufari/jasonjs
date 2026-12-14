@@ -218,7 +218,11 @@ try {
     const sitemap = await fetchText(`https://${PARITY}/sitemap.xml`);
     const pages = [...new Set([`https://${PARITY}/`, ...[...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1].trim())])].slice(0, 60);
     const seen = new Map();
+    // Slowly: the live site's WAF bans an IP that goes over its rate limit
+    // (300 pages/min), and the ban lasts until the server restarts.
+    const pause = () => new Promise((r) => setTimeout(r, 500));
     for (const u of pages) {
+      await pause();
       const t = (await fetchText(u)).replace(/&amp;/g, '&').replace(/\\u0026/g, '&');
       for (const m of t.matchAll(/\/_next\/image\?url=([^"'\s)\\&]+)/g)) {
         let url; try { url = decodeURIComponent(m[1]); } catch { continue; }
@@ -229,6 +233,7 @@ try {
     console.log(`     parity: ${seen.size} image sources on ${pages.length} pages of ${PARITY}`);
     for (const [key, url] of seen) {
       await check(`parity ${PARITY}: /_next/image from ${key}`, async () => {
+        await pause();
         const qs = `url=${encodeURIComponent(url)}&w=640&q=75`;
         const live = await fetch(`https://${PARITY}/_next/image?${qs}`, { headers: { 'user-agent': 'Mozilla/5.0 sec2-e2e' }, signal: AbortSignal.timeout(30000) });
         const here = await get(`/_next/image?${qs}`);
