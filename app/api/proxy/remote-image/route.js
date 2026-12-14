@@ -7,6 +7,15 @@
 // never calls out (it used to fetch any https URL and follow redirects, also to
 // 127.0.0.1 or 169.254.169.254, answering with the upstream status).
 //
+// Only for that rewrite, so it is not an open proxy for raw bytes. Two checks,
+// both → 404:
+//   - the request has no client IP: the optimizer asks from inside the process,
+//     while anything from a browser carries one (Cloudflare's CF-Connecting-IP,
+//     a proxy's X-Forwarded-For). Same rule the WAF uses to exempt it;
+//   - the URL carries `t`, an HMAC of the target the middleware adds
+//     (core/security/remoteImageToken.js). Not enough on its own: Next sends
+//     the rewritten URL back to the browser in x-middleware-rewrite.
+//
 // Any public https host is still allowed (sites show images from anywhere,
 // e.g. a news feed), through safeFetch: the socket only connects to public
 // addresses, every redirect hop is checked again, 443 only, 25 MB, 20 s.
@@ -16,6 +25,8 @@ import { NextResponse } from 'next/server';
 import { safeFetch, OutboundError } from '@/core/security/outboundFetch';
 import { imageContentType, proxySecurityHeaders } from '@/core/security/proxyPolicy';
 import { createGate, GateBusyError } from '@/core/security/mediaCache';
+import { verifyRemoteImageToken } from '@/core/security/remoteImageToken';
+import threatDetector from '@/core/security/threatDetection';
 
 export const dynamic = 'force-dynamic';
 
@@ -38,8 +49,10 @@ function cacheControlFrom(upstream) {
 }
 
 export async function GET(request) {
-  const target = new URL(request.url).searchParams.get('url');
-  if (!target) return textError('Missing url parameter', 400);
+  const params = new URL(request.url).searchParams;
+  const target = params.get('url');
+  if (threatDetector.extractIP(request) !== 'unknown') return textError('Not found', 404);
+  if (!target || !(await verifyRemoteImageToken(target, params.get('t')))) return textError('Not found', 404);
 
   let upstream;
   try {

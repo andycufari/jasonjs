@@ -85,6 +85,7 @@ async function online() {
   try { const r = await fetch('https://images.unsplash.com/', { method: 'HEAD', signal: AbortSignal.timeout(8000) }); return r.status < 500; } catch { return false; }
 }
 
+let leakedInner = null;
 const failures = [];
 const skipped = [];
 const check = async (name, fn, { net: needsNet = false } = {}) => {
@@ -147,7 +148,20 @@ try {
     assert.equal(r.status, 200, `status ${r.status}: ${r.body.slice(0, 200)}`);
     assert.match(r.headers['content-type'] || '', /^image\//);
     assert.ok(r.bytes > 100, `${r.bytes} bytes`);
+    leakedInner = new URL(r.headers['x-middleware-rewrite'] || '/_next/image', 'http://x').searchParams.get('url');
   }, { net: true });
+  await check('F: /api/proxy/remote-image called directly is not a proxy (404)', async () => {
+    const r = await get(`/api/proxy/remote-image?url=${encodeURIComponent(PUBLIC_IMAGE)}`);
+    assert.equal(r.status, 404, `no token: ${r.status}`);
+    const forged = await get(`/api/proxy/remote-image?url=${encodeURIComponent(PUBLIC_IMAGE)}&t=${'A'.repeat(43)}`);
+    assert.equal(forged.status, 404, `forged token: ${forged.status}`);
+    // Next echoes the rewritten URL (and its token) in x-middleware-rewrite; from a
+    // browser (here: a Cloudflare client IP) even that URL is refused
+    if (leakedInner) {
+      const r2 = await get(leakedInner, { 'cf-connecting-ip': '198.51.97.10' });
+      assert.equal(r2.status, 404, `leaked token with a client IP: ${r2.status}`);
+    }
+  });
   await check('F: a local url is untouched (/_next/image?url=/assets/...)', async () => {
     const r = await img('/assets/default-favicon.ico', 32);
     // .ico is not optimizable: Next answers it as is (200) or 400; never through remote-image

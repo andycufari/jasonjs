@@ -6,6 +6,7 @@ import { defaultDomain } from './core/sites/resolve.js';
 import { isInternalHost, isLoopbackHost } from './core/security/internalHost.js';
 import { siteHostHeader } from './core/security/siteHost.js';
 import { isServiceWorkerScriptRequest, serviceWorkerKillSwitchResponse } from './core/security/serviceWorkerKill.js';
+import { remoteImageToken } from './core/security/remoteImageToken.js';
 
 export async function middleware(request) {
   const { pathname } = request.nextUrl;
@@ -43,11 +44,16 @@ export async function middleware(request) {
   // through /api/proxy/remote-image instead (safeFetch: public addresses only,
   // every redirect re-checked); next.config.js allows no remote host in
   // production, so a request that skipped this rewrite fails closed.
+  // The route only answers URLs carrying `t` (core/security/remoteImageToken.js),
+  // so it can't be called directly as an open proxy.
   if (pathname === '/_next/image') {
     const target = request.nextUrl.searchParams.get('url');
     if (target && !target.startsWith('/')) {
+      const token = await remoteImageToken(target);
+      // next dev without a secret: the optimizer as before (remotePatterns '**' in dev)
+      if (!token && process.env.NODE_ENV !== 'production') return NextResponse.next(passOn);
       const rewritten = request.nextUrl.clone();
-      rewritten.searchParams.set('url', `/api/proxy/remote-image?url=${encodeURIComponent(target)}`);
+      rewritten.searchParams.set('url', `/api/proxy/remote-image?url=${encodeURIComponent(target)}${token ? `&t=${token}` : ''}`);
       return NextResponse.rewrite(rewritten, passOn);
     }
     return NextResponse.next(passOn);
