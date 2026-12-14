@@ -5,6 +5,7 @@ import { getFunctionRewrite } from './core/routes/functionRewrites.js';
 import { defaultDomain } from './core/sites/resolve.js';
 import { isInternalHost, isLoopbackHost } from './core/security/internalHost.js';
 import { siteHostHeader } from './core/security/siteHost.js';
+import { isServiceWorkerScriptRequest, serviceWorkerKillSwitchResponse } from './core/security/serviceWorkerKill.js';
 
 export async function middleware(request) {
   const { pathname } = request.nextUrl;
@@ -29,6 +30,13 @@ export async function middleware(request) {
   if (siteHost) requestHeaders.set('x-forwarded-host', siteHost);
   else requestHeaders.delete('x-forwarded-host');
   const passOn = { request: { headers: requestHeaders } };
+
+  // Nothing under /api/ is a service worker. A browser asking for one here is
+  // registering or updating a worker someone planted through the old asset
+  // proxies: answer one that unregisters itself (a 403 would keep the old one).
+  if (pathname.startsWith('/api/') && isServiceWorkerScriptRequest(request.headers)) {
+    return serviceWorkerKillSwitchResponse();
+  }
 
   // Early return for health checks - no logging, no processing
   if (pathname === '/health') {
