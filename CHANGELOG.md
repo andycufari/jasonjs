@@ -16,11 +16,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `middleware.js` now rewrites an absolute `url` to
   `/api/proxy/remote-image?url=…` (relative ones are untouched), which goes
   through `safeFetch` (public addresses only, every redirect re-checked, 443,
-  25 MB, 20 s, 8 concurrent downloads) and only answers image bytes. In
-  production `remotePatterns` is `[]` and `domains` is gone, so a request that
-  skipped the rewrite fails closed; `next dev` keeps `'**'`. Any public https
-  host still works. Tests: `tests/unit/next-image-ssrf.test.mjs`; end to end,
+  25 MB, 20 s, 8 concurrent downloads) and only answers image bytes. That
+  route only serves the rewrite: the middleware adds `t`, an HMAC of the target
+  URL keyed on the instance secret (`PROXY_URL_SECRET`, else
+  `NEXTAUTH_SECRET`/`WEBAPP_AUTH_SECRET`/`JASONJS_ENCRYPTION_KEY`;
+  `core/security/remoteImageToken.js`), and it answers 404 without a valid one
+  or to any request carrying a client IP (Next echoes the rewritten URL in
+  `x-middleware-rewrite`; only the optimizer's in-process request has no
+  client IP), so it is not an open proxy. The security middleware only skips
+  it for that request. Without a secret, remote images fail closed in
+  production. In production `remotePatterns` is `[]` and `domains` is gone, so
+  a request that skipped the rewrite fails closed; `next dev` keeps `'**'`.
+  Any public https host still works. Tests:
+  `tests/unit/next-image-ssrf.test.mjs`; end to end,
   `node tests/e2e/security-second.e2e.mjs` after `npm run build`.
+- **Outbound fetches only reach global unicast IPv6 (`2000::/3`).**
+  `safeFetch` (proxies, `/_next/image`, `app.CURL`) refuses every IPv6 address
+  outside it: IPv4-mapped (also of a public address), IPv4-translated
+  (`::ffff:0:7f00:1`), IPv4-compatible, NAT64 (`64:ff9b::/96`,
+  `64:ff9b:1::/48`), unique local (AWS metadata `fd00:ec2::254`), link-local,
+  multicast, discard. Inside `2000::/3`, Teredo, 6to4 carrying a private IPv4
+  and documentation stay blocked. Tests: `tests/unit/outbound-fetch.test.mjs`.
+- **Security middleware bans expire.** A ban (10 warnings) also put the IP in
+  the threat detector's blocklist, which never expired: after the ban's hour
+  every request from it was a critical threat again and re-banned it, until
+  the process restarted. That block now expires with the ban
+  (`SECURITY_BAN_DURATION_MS`), and warnings only add up within
+  `SECURITY_BAN_WINDOW_MS` (10 minutes), so a shared IP (a school, an office)
+  doesn't collect its way to a ban. A manual `blockIP` without a duration
+  still lasts until unblocked. Tests: `tests/unit/waf-ban-expiry.test.mjs`.
 - **`app.CURL` and `utils.sendWebhook` only connect to public addresses, also
   after a redirect.** The `allowedExternalDomains` allowlist was checked on
   the URL text only, so a listed name resolving to a private or metadata
