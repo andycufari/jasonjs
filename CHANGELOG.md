@@ -25,7 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `x-middleware-rewrite`; only the optimizer's in-process request has no
   client IP), so it is not an open proxy. The security middleware only skips
   it for that request. Without a secret, remote images fail closed in
-  production. In production `remotePatterns` is `[]` and `domains` is gone, so
+  production. The client-IP rule assumes port 3000 is only reachable through
+  the proxy (see the deployment docs). In production `remotePatterns` is `[]` and `domains` is gone, so
   a request that skipped the rewrite fails closed; `next dev` keeps `'**'`.
   Any public https host still works. Tests:
   `tests/unit/next-image-ssrf.test.mjs`; end to end,
@@ -89,10 +90,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   download too (images, audio, video, PDF and text are unchanged); `path` is
   reduced to safe segments; every upload is logged with
   `auth=session|anonymous`. Tests: `tests/unit/upload-policy.test.mjs`.
-- **Docs: listen on 127.0.0.1 behind a same-machine proxy.**
-  `docs/deployment.md` now runs `npm run start -- -H 127.0.0.1` for bare-VPS
-  setups, so port 3000 isn't reachable past the proxy. `npm run start` itself
-  is unchanged (Docker needs every interface).
+- **Docs: keep port 3000 closed at the network level.** `docs/deployment.md`
+  says only the reverse proxy or tunnel should reach the port (security group,
+  firewall; `127.0.0.1:3000:3000` in Docker): a request sent straight to it
+  carries no client IP, and `/api/proxy/remote-image` relies on that. It also
+  warns against `next start -H 127.0.0.1`, which makes the middleware's own
+  rewrites (`/sitemap.xml`, remote `/_next/image`, function routes) fail with
+  a 500. `tests/e2e/prod-start.e2e.mjs` runs the documented command with a
+  proxy's headers and checks the home, `/sitemap.xml`, a function rewrite and
+  a remote `/_next/image`.
 - **Site identity is derived from `Host` only.** `resolveSite()`, the page
   renderer (including the `.env` used for `[[env.X]]`), metadata and request
   logs pick the site from the `Host` header. `X-Forwarded-Host` (first value)

@@ -73,15 +73,17 @@ git clone <your fork> && cd jasonjs
 npm ci
 cp .env.example .env   # edit it
 npm run build
-npm run start -- -H 127.0.0.1
+npm run start
 ```
 
-`-H 127.0.0.1` makes Next listen on loopback only: with the reverse proxy (or a Cloudflare tunnel) on the same machine, nothing else needs to reach port 3000, and anything that could — another host in the network, a firewall rule left open — would talk to Next directly, past the proxy and with any `Host`. Leave it out in Docker, where the container has to listen on every interface for its port mapping (publish it as `127.0.0.1:3000:3000` instead).
+Keep port 3000 closed at the network level (security group, firewall): only the reverse proxy or tunnel should reach it. Anything else that could — another host in the network, a rule left open — talks to Next directly, past the proxy, with any `Host` and with no client IP. Some protections count on that: `/api/proxy/remote-image`, where `/_next/image` gets remote images from, only answers the optimizer's own in-process request and refuses any request that carries a client IP header (`CF-Connecting-IP`, `X-Forwarded-For`…); a request sent straight to the port carries none. In Docker, publish the port on loopback (`127.0.0.1:3000:3000`).
+
+Don't bind Next itself to loopback with `next start -H 127.0.0.1`: it then builds request URLs on `localhost:3000`, takes the middleware's own rewrites (`/sitemap.xml`, remote `/_next/image`, `routes.json` function routes) for external ones and they fail with a 500, while pages keep working. `tests/e2e/prod-start.e2e.mjs` runs the command above with the headers a proxy sends and checks those routes.
 
 Keep it alive with your process manager of choice, e.g. pm2:
 
 ```bash
-pm2 start npm --name jasonjs -- run start -- -H 127.0.0.1
+pm2 start npm --name jasonjs -- run start
 ```
 
 Deploy loop:
@@ -134,7 +136,7 @@ It deploys, with caveats: the file-backed `app.db` store and local `sites/*/asse
 - [ ] `DEFAULT_DOMAIN` points at your primary site
 - [ ] `MONGODB_URI` set if you use auth or outgrow the file store
 - [ ] Reverse proxy passes the original `Host` and sets `X-Forwarded-Proto`
-- [ ] Next listens on 127.0.0.1 when the proxy is on the same machine (`-H 127.0.0.1`); port 3000 is not reachable from outside
+- [ ] Port 3000 is closed at the network level (security group / firewall): only the reverse proxy or tunnel reaches it
 - [ ] `sites/*/data/` is on persistent storage (volume-mounted in Docker) and backed up
 - [ ] A rebuild path exists for component changes (`build` + restart)
 - [ ] Optional: `REDIS_URL` for distributed caching across multiple instances
