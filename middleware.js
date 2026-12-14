@@ -38,6 +38,21 @@ export async function middleware(request) {
     return serviceWorkerKillSwitchResponse();
   }
 
+  // Next's image optimizer fetches remote URLs itself, follows redirects and
+  // checks no address (SSRF: 127.0.0.1, 169.254.169.254…). Remote images go
+  // through /api/proxy/remote-image instead (safeFetch: public addresses only,
+  // every redirect re-checked); next.config.js allows no remote host in
+  // production, so a request that skipped this rewrite fails closed.
+  if (pathname === '/_next/image') {
+    const target = request.nextUrl.searchParams.get('url');
+    if (target && !target.startsWith('/')) {
+      const rewritten = request.nextUrl.clone();
+      rewritten.searchParams.set('url', `/api/proxy/remote-image?url=${encodeURIComponent(target)}`);
+      return NextResponse.rewrite(rewritten, passOn);
+    }
+    return NextResponse.next(passOn);
+  }
+
   // Early return for health checks - no logging, no processing
   if (pathname === '/health') {
     return NextResponse.next(passOn);
@@ -187,6 +202,7 @@ function addSecurityHeaders(response) {
 export const config = {
   matcher: [
     '/health',
+    '/_next/image',
     '/sitemap.xml',
     '/rss.xml',
     '/robots.txt',

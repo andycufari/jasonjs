@@ -106,23 +106,14 @@ const nextConfig = {
   pageExtensions: ['js', 'jsx', 'ts', 'tsx'],
   transpilePackages: ['tailwindcss'],
   images: {
-    remotePatterns: [
-      {
-        protocol: 'https',
-        hostname: '**',
-        port: '',
-        pathname: '**',
-      },
-    ],
-    domains: [
-      'www.notion.so',
-      'notion.so',
-      's3.us-west-2.amazonaws.com',
-      'prod-files-secure.s3.us-west-2.amazonaws.com',
-      'images.unsplash.com',
-      'cm64-ss-public.s3.amazonaws.com'
-      // Add other domains where your images might be hosted
-    ],
+    // In production the optimizer fetches no remote host itself (it followed
+    // redirects to any address: SSRF). middleware.js rewrites
+    // /_next/image?url=https://… to /api/proxy/remote-image, which allows any
+    // public https host and checks every address and redirect. `next dev`
+    // keeps '**': its loader refuses unlisted hosts while rendering.
+    remotePatterns: process.env.NODE_ENV === 'production'
+      ? []
+      : [{ protocol: 'https', hostname: '**', port: '', pathname: '**' }],
   },
   serverExternalPackages: ['mongodb'],
 };

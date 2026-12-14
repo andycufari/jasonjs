@@ -127,6 +127,11 @@ export async function securityMiddleware(request) {
     // middleware.js fetches this itself (Host = the site) to resolve function rewrites;
     // the threat rule for /api/internal blocked it, so no rewrite in routes.json ever applied
     pathname === '/api/internal/routes' ||
+    // Next's image optimizer asks for it from inside the box, with no client
+    // IP: rate limits would put every remote image of every site in one
+    // bucket. It is bounded by its own download gate; /_next/image never went
+    // through these checks either.
+    pathname === '/api/proxy/remote-image' ||
     request.method === 'OPTIONS'                    // Preflight requests
   );
 
