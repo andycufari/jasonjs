@@ -7,7 +7,8 @@ import {
   saveToCache,
 } from '@/core/db/adapters/notion/imageCache';
 import { safeFetch, OutboundError } from '@/core/security/outboundFetch';
-import { imageContentType, isMediaHostAllowed, proxySecurityHeaders } from '@/core/security/proxyPolicy';
+import { imageContentType, isMediaUrlAllowed, proxySecurityHeaders } from '@/core/security/proxyPolicy';
+import { createGate, GateBusyError } from '@/core/security/mediaCache';
 
 // Export configuration
 export const dynamic = 'force-dynamic';
@@ -15,6 +16,9 @@ export const dynamic = 'force-dynamic';
 // Cache settings
 const CACHE_MAX_AGE = 60 * 60 * 24 * 7; // 7 days in seconds
 const MAX_UPSTREAM_BYTES = 25 * 1024 * 1024;
+// Each download is buffered in memory: at most 6 at once, a short queue, then 503-ish
+// (the stale cached copy if there is one). Disk cap: core/db/adapters/notion/imageCache.js.
+const downloads = createGate({ max: 6, maxQueue: 64, waitMs: 20000 });
 
 // Security: this route answers from the site's own origin. The content type is
 // taken from the bytes (PNG/JPEG/GIF/WEBP/AVIF, or SVG with a sandbox CSP),
@@ -105,7 +109,7 @@ export async function GET(request) {
     } catch (error) {
       return textError('Invalid URL', 400);
     }
-    if (parsedUrl.protocol !== 'https:' || !isMediaHostAllowed(parsedUrl.hostname)) {
+    if (!isMediaUrlAllowed(parsedUrl)) {
       console.warn(`Blocked image from non-allowed source: ${parsedUrl.protocol}//${parsedUrl.hostname}`);
       return textError('Invalid image source', 403);
     }
@@ -163,11 +167,11 @@ export async function GET(request) {
         
         // safeFetch: public https only, redirects re-checked against the
         // same host list, size and time capped.
-        imageResponse = await safeFetch(parsedUrl, {
-          allowHost: isMediaHostAllowed,
+        imageResponse = await downloads.run(() => safeFetch(parsedUrl, {
+          allowUrl: (u) => isMediaUrlAllowed(u),
           headers: requestHeaders,
           maxBytes: MAX_UPSTREAM_BYTES,
-        });
+        }));
         imageResponse.ok = imageResponse.status >= 200 && imageResponse.status < 300;
 
         if (imageResponse.ok) {
@@ -193,7 +197,9 @@ export async function GET(request) {
         
         retryCount++;
       } catch (fetchError) {
-        // A refused URL (blocked host/address, too large) will not get better on retry.
+        // A refused URL (blocked host/address, too large) will not get better on
+        // retry, and a full download queue should not be retried from here.
+        if (fetchError instanceof GateBusyError) throw fetchError;
         if (fetchError instanceof OutboundError && fetchError.code !== 'timeout' && fetchError.code !== 'aborted') {
           throw fetchError;
         }
@@ -232,6 +238,9 @@ export async function GET(request) {
       }
     });
   } catch (error) {
+    if (error instanceof GateBusyError) {
+      return failureResponse(imageUrl, 'busy');
+    }
     if (error instanceof OutboundError && error.code !== 'timeout' && error.code !== 'aborted') {
       console.warn(`Image proxy refused (${error.code}): ${String(imageUrl || '').substring(0, 100)}`);
       return textError('Invalid image source', error.code === 'too_large' ? 413 : 403);

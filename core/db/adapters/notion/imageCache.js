@@ -19,8 +19,12 @@ import { existsSync, mkdirSync } from 'fs';
 import { writeFile, readFile, stat } from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
+import { cacheCapBytes, scheduleDirCap, touch } from '../../../security/mediaCache.js';
 
 export const CACHE_DIR = path.join(process.cwd(), '.image-cache');
+// Disk cap (PROXY_IMAGE_CACHE_MAX_MB, default 2048): over it, the least
+// recently used entries go (a hit refreshes the file's mtime).
+const CACHE_MAX_BYTES = cacheCapBytes('PROXY_IMAGE_CACHE_MAX_MB', 2048);
 
 // Ensure cache directory exists (best-effort; failures are non-fatal).
 if (!existsSync(CACHE_DIR)) {
@@ -85,6 +89,7 @@ export async function getFromCache(url) {
     }
 
     const data = await readFile(cachePath);
+    touch(cachePath);
     return { data, contentType, cacheHit: true };
   } catch (error) {
     return { cacheHit: false };
@@ -113,6 +118,7 @@ export async function saveToCache(url, data, contentType) {
         cachedAt: new Date().toISOString(),
       })
     );
+    scheduleDirCap(CACHE_DIR, CACHE_MAX_BYTES);
     return true;
   } catch (error) {
     console.error('Failed to cache media:', error);

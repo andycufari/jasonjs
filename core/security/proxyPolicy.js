@@ -64,21 +64,67 @@ export function assetExtension(pathname, allowed = ASSET_CONTENT_TYPES) {
 }
 
 // ---------------------------------------------------------------------------
-// Image / audio proxies: Notion files (S3 presigned), Tally uploads.
-// Exact host names (the old check was `url.includes(domain)`, which any URL
-// passes with `?x=s3.amazonaws.com`).
+// Image / audio proxies: Notion files (S3 presigned), CM64's public bucket,
+// Tally uploads. Only KNOWN buckets: any `<bucket>.s3.amazonaws.com` used to
+// pass, so anyone could make every site download (and keep on disk) whatever
+// they put in a bucket of their own.
+//   - Notion: prod-files-secure (virtual host), secure.notion-static.com (old,
+//     path style), file.notion.so / www.notion.so (covers, redirects);
+//   - CM64: cm64-ss-public, plus S3_BUCKET_NAME of the box;
+//   - more buckets: PROXY_MEDIA_BUCKETS (comma separated) in the server env.
+// Checked on the whole URL (path-style S3 names the bucket in the path) and on
+// every redirect hop.
 // ---------------------------------------------------------------------------
-const MEDIA_HOST_PATTERNS = [
-  // s3.amazonaws.com, <bucket>.s3.amazonaws.com, <bucket>.s3.us-west-2.amazonaws.com,
-  // s3.us-west-2.amazonaws.com, s3-us-west-2.amazonaws.com (Notion: prod-files-secure.s3.us-west-2…)
-  /^([a-z0-9][a-z0-9.-]*\.)?s3([.-][a-z0-9-]+)?\.amazonaws\.com$/,
-  /^storage\.tally\.so$/,
-  /^([a-z0-9-]+\.)*notion\.so$/,
-];
+export const MEDIA_DEFAULT_BUCKETS = ['prod-files-secure', 'secure.notion-static.com', 'cm64-ss-public'];
+const MEDIA_HOSTS = ['storage.tally.so'];
+const BUCKET_NAME = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
 
-export function isMediaHostAllowed(hostname) {
-  const h = String(hostname || '').toLowerCase().replace(/\.$/, '');
-  return MEDIA_HOST_PATTERNS.some((re) => re.test(h));
+export function mediaBuckets(env = process.env) {
+  const extra = [env.S3_BUCKET_NAME, ...String(env.PROXY_MEDIA_BUCKETS || '').split(',')]
+    .map((b) => String(b || '').trim().toLowerCase())
+    .filter((b) => BUCKET_NAME.test(b));
+  return [...new Set([...MEDIA_DEFAULT_BUCKETS, ...extra])];
+}
+
+// s3.amazonaws.com, s3.us-west-2.amazonaws.com, s3-us-west-2.amazonaws.com, s3.dualstack.us-east-1.amazonaws.com
+const S3_PATH_STYLE = /^s3(?:[.-](?:dualstack\.)?[a-z0-9-]+)?\.amazonaws\.com$/;
+// <bucket>.s3.amazonaws.com, <bucket>.s3.us-west-2.amazonaws.com, <bucket>.s3-us-west-2.amazonaws.com
+const S3_VIRTUAL_HOST = /^(.+?)\.s3(?:[.-](?:dualstack\.)?[a-z0-9-]+)?\.amazonaws\.com$/;
+
+/** S3 bucket named by a URL (virtual host or path style), or null. */
+export function s3BucketOf(input) {
+  let u;
+  try {
+    u = input instanceof URL ? input : new URL(String(input));
+  } catch {
+    return null;
+  }
+  const h = u.hostname.toLowerCase().replace(/\.$/, '');
+  if (S3_PATH_STYLE.test(h)) {
+    let first = u.pathname.split('/')[1] || '';
+    try { first = decodeURIComponent(first); } catch { return null; }
+    return first.toLowerCase() || null;
+  }
+  const m = h.match(S3_VIRTUAL_HOST);
+  return m ? m[1] : null;
+}
+
+/** May the image/audio proxies fetch this URL? https, known host or known bucket. */
+export function isMediaUrlAllowed(input, env = process.env) {
+  let u;
+  try {
+    u = input instanceof URL ? input : new URL(String(input));
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'https:' || u.username || u.password) return false;
+  if (u.port && u.port !== '443') return false;
+  const h = u.hostname.toLowerCase().replace(/\.$/, '');
+  if (MEDIA_HOSTS.includes(h)) return true;
+  if (h === 'notion.so' || h.endsWith('.notion.so')) return true;
+  if (!h.endsWith('.amazonaws.com')) return false;
+  const bucket = s3BucketOf(u);
+  return Boolean(bucket) && mediaBuckets(env).includes(bucket);
 }
 
 // ---------------------------------------------------------------------------

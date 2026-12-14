@@ -1,16 +1,13 @@
 // components/plugins/notion-blog/utils/mediaProxy.js
 // Notion media proxy utilities
+import { isMediaUrlAllowed } from '../../../core/security/proxyPolicy.js';
 
 /**
  * Check if a URL is from Notion's secured sources
  */
 export function isNotionSecuredUrl(url) {
-  if (!url) return false;
-  return url.includes('s3.us-west-2.amazonaws.com') ||
-         url.includes('prod-files-secure.s3') ||
-         url.includes('s3.amazonaws.com') ||
-         url.includes('notion.so') ||
-         url.includes('file.notion.so');
+  // Same rule as /api/proxy/image|audio (host and bucket, not a substring)
+  return Boolean(url) && isMediaUrlAllowed(decodeHtmlEntities(url));
 }
 
 /**

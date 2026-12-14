@@ -1,10 +1,12 @@
 import { NextResponse } from 'next/server';
-import { existsSync, mkdirSync } from 'fs';
-import { mkdir, writeFile, readFile, stat } from 'fs/promises';
+import { existsSync, mkdirSync, createReadStream } from 'fs';
+import { writeFile, readFile, stat, open } from 'fs/promises';
+import { Readable } from 'stream';
 import path from 'path';
 import crypto from 'crypto';
 import { safeFetch, OutboundError } from '@/core/security/outboundFetch';
-import { audioContentType, isMediaHostAllowed, proxySecurityHeaders } from '@/core/security/proxyPolicy';
+import { audioContentType, isMediaUrlAllowed, proxySecurityHeaders } from '@/core/security/proxyPolicy';
+import { createGate, GateBusyError, cacheCapBytes, scheduleDirCap, touch } from '@/core/security/mediaCache';
 
 // Export configuration
 export const dynamic = 'force-dynamic';
@@ -12,7 +14,13 @@ export const dynamic = 'force-dynamic';
 // Cache settings
 const CACHE_MAX_AGE = 60 * 60 * 24 * 7; // 7 days in seconds
 const CACHE_DIR = path.join(process.cwd(), '.audio-cache');
-const MAX_UPSTREAM_BYTES = 200 * 1024 * 1024;
+// Limits (core/security/mediaCache.js): an upstream download is buffered in
+// memory, so at most 2 at once of at most 100 MB each; cached files are
+// streamed from disk (a Range request reads only its range); the disk cache is
+// capped (PROXY_AUDIO_CACHE_MAX_MB, default 2048) and evicts the least recently used.
+const MAX_UPSTREAM_BYTES = 100 * 1024 * 1024;
+const CACHE_MAX_BYTES = cacheCapBytes('PROXY_AUDIO_CACHE_MAX_MB', 2048);
+const downloads = createGate({ max: 2, maxQueue: 16, waitMs: 30000 });
 
 // Security: this route answers from the site's own origin, so it only ever
 // answers audio/* (the upstream header is used only if it is audio/*, otherwise
@@ -89,38 +97,40 @@ function getCachePath(url) {
   return path.join(CACHE_DIR, cacheKey);
 }
 
-// Function to check if URL is cached and get cached data
-async function getFromCache(url) {
+// Cached file for a URL: path, size and a content type re-derived from its
+// first bytes (never trusted from the metadata alone). Does not read the file.
+async function getCachedFile(url) {
+  const cachePath = getCachePath(url);
+  let st;
   try {
-    const cachePath = getCachePath(url);
-    
-    // Check if file exists
-    const fileStats = await stat(cachePath);
-    
-    // Check if metadata file exists
-    const metadataPath = `${cachePath}.meta`;
-    let contentType = 'audio/mpeg'; // Default
-    
-    try {
-      const metadata = JSON.parse(await readFile(metadataPath, 'utf8'));
-      contentType = metadata.contentType;
-    } catch (e) {
-      // If metadata doesn't exist, use default
-      console.warn('No metadata found for cached audio:', getNormalizedUrl(url));
-    }
-    
-    // Read the file
-    const data = await readFile(cachePath);
-    
-    return {
-      data,
-      contentType,
-      cacheHit: true
-    };
-  } catch (error) {
-    // File doesn't exist or can't be read
-    return { cacheHit: false };
+    st = await stat(cachePath);
+  } catch {
+    return null;
   }
+  if (!st.isFile() || st.size === 0) return null;
+
+  let declared = 'audio/mpeg';
+  try {
+    declared = JSON.parse(await readFile(`${cachePath}.meta`, 'utf8')).contentType || declared;
+  } catch {
+    console.warn('No metadata found for cached audio:', getNormalizedUrl(url));
+  }
+  const head = Buffer.alloc(16);
+  let fh;
+  try {
+    fh = await open(cachePath, 'r');
+    await fh.read(head, 0, 16, 0);
+  } catch {
+    return null;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
+  touch(cachePath);
+  return { path: cachePath, size: st.size, contentType: audioContentType(declared, head, detectAudioFormat) };
+}
+
+function fileBody(file, start, end) {
+  return Readable.toWeb(createReadStream(file, { start, end }));
 }
 
 // Function to save data to cache
@@ -141,6 +151,7 @@ async function saveToCache(url, data, contentType) {
     };
     
     await writeFile(metadataPath, JSON.stringify(metadata));
+    scheduleDirCap(CACHE_DIR, CACHE_MAX_BYTES);
     return true;
   } catch (error) {
     console.error('Failed to cache audio:', error);
@@ -231,7 +242,7 @@ export async function GET(request) {
     } catch {
       return textError('Invalid URL', 400);
     }
-    if (parsedAudioUrl.protocol !== 'https:' || !isMediaHostAllowed(parsedAudioUrl.hostname)) {
+    if (!isMediaUrlAllowed(parsedAudioUrl)) {
       console.warn(`Blocked audio from non-allowed source: ${parsedAudioUrl.protocol}//${parsedAudioUrl.hostname}`);
       return textError('Invalid audio source', 403);
     }
@@ -242,67 +253,45 @@ export async function GET(request) {
     // Extract range header if present (for streaming audio)
     const rangeHeader = request.headers.get('range');
     
-    // Check if we have this audio cached
-    const cached = await getFromCache(audioUrl);
-    if (cached.cacheHit) {
-      // Never trust the stored type: re-derive it (audio/* only).
-      cached.contentType = audioContentType(cached.contentType, cached.data, detectAudioFormat);
+    // Check if we have this audio cached (streamed from disk, never loaded whole)
+    const cached = await getCachedFile(audioUrl);
+    if (cached) {
       console.log(`Cache HIT for audio: ${normalizedUrl.substring(0, 50)}...`);
-      
-      // If range is requested, handle partial content
-      if (rangeHeader) {
-        // Parse the range header
-        const matches = rangeHeader.match(/bytes=(\d+)-(\d+)?/);
-        if (!matches) {
-          console.warn('Invalid range header:', rangeHeader);
-          return new NextResponse(cached.data, {
-            headers: {
-              ...SAFE,
-              'Content-Type': cached.contentType,
-              'Cache-Control': `public, max-age=${CACHE_MAX_AGE}`,
-              'X-Cache': 'HIT',
-              'Accept-Ranges': 'bytes'
-            }
+      const common = {
+        ...SAFE,
+        'Content-Type': cached.contentType,
+        'Cache-Control': `public, max-age=${CACHE_MAX_AGE}`,
+        'X-Cache': 'HIT',
+        'Accept-Ranges': 'bytes',
+      };
+
+      const matches = rangeHeader ? rangeHeader.match(/^bytes=(\d+)-(\d+)?$/) : null;
+      if (matches) {
+        const start = parseInt(matches[1], 10);
+        const end = Math.min(matches[2] ? parseInt(matches[2], 10) : cached.size - 1, cached.size - 1);
+        if (start >= cached.size || start > end) {
+          return new NextResponse(null, {
+            status: 416,
+            headers: { ...SAFE, 'Content-Range': `bytes */${cached.size}`, 'Cache-Control': 'no-store' },
           });
         }
-        
-        // Parse start and end bytes
-        const start = parseInt(matches[1], 10);
-        const end = matches[2] ? parseInt(matches[2], 10) : cached.data.length - 1;
-        
-        // Get the requested chunk
-        const chunk = cached.data.slice(start, end + 1);
-        
-        console.log(`Serving range ${start}-${end}/${cached.data.length} for ${normalizedUrl.substring(0, 50)}...`);
-        
-        // Return partial content
-        return new NextResponse(chunk, {
+        console.log(`Serving range ${start}-${end}/${cached.size} for ${normalizedUrl.substring(0, 50)}...`);
+        return new NextResponse(fileBody(cached.path, start, end), {
           status: 206,
           headers: {
-            ...SAFE,
-            'Content-Type': cached.contentType,
-            'Content-Range': `bytes ${start}-${end}/${cached.data.length}`,
-            'Content-Length': chunk.length.toString(),
-            'Accept-Ranges': 'bytes',
-            'Cache-Control': `public, max-age=${CACHE_MAX_AGE}`,
-            'X-Cache': 'HIT'
-          }
+            ...common,
+            'Content-Range': `bytes ${start}-${end}/${cached.size}`,
+            'Content-Length': String(end - start + 1),
+          },
         });
       }
-      
-      // Return full content
-      return new NextResponse(cached.data, {
-        headers: {
-          ...SAFE,
-          'Content-Type': cached.contentType,
-          'Content-Length': cached.data.length.toString(),
-          'Cache-Control': `public, max-age=${CACHE_MAX_AGE}`,
-          'X-Cache': 'HIT',
-          'Accept-Ranges': 'bytes'
-        }
+      if (rangeHeader) console.warn('Invalid range header:', rangeHeader);
+
+      return new NextResponse(fileBody(cached.path, 0, cached.size - 1), {
+        headers: { ...common, 'Content-Length': String(cached.size) },
       });
     }
-    
+
     console.log(`Cache MISS for audio: ${normalizedUrl.substring(0, 50)}...`);
     
     // Build headers for fetch
@@ -319,13 +308,14 @@ export async function GET(request) {
       fetchHeaders['Range'] = rangeHeader;
     }
 
-    // safeFetch: public https only, redirects re-checked, size and time capped.
-    const response = await safeFetch(parsedAudioUrl, {
-      allowHost: isMediaHostAllowed,
+    // safeFetch: public https only, known buckets on every hop, size and time
+    // capped; at most 2 downloads at once (each is buffered in memory).
+    const response = await downloads.run(() => safeFetch(parsedAudioUrl, {
+      allowUrl: (u) => isMediaUrlAllowed(u),
       headers: fetchHeaders,
       maxBytes: MAX_UPSTREAM_BYTES,
       timeoutMs: 60000,
-    });
+    }));
 
     // Handle error response
     if (response.status < 200 || response.status >= 300) {
@@ -365,6 +355,9 @@ export async function GET(request) {
     
     return new NextResponse(buffer, { headers });
   } catch (error) {
+    if (error instanceof GateBusyError) {
+      return textError('Busy, try again', 503);
+    }
     if (error instanceof OutboundError && error.code !== 'timeout' && error.code !== 'aborted') {
       console.warn(`Audio proxy refused (${error.code})`);
       return textError('Invalid audio source', error.code === 'too_large' ? 413 : 403);

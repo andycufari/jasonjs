@@ -263,6 +263,7 @@ function requestOnce(url, { headers, maxBytes, deadline }) {
  * @param {string|URL} input
  * @param {object} [opts]
  * @param {(hostname: string) => boolean} [opts.allowHost] - checked on every hop
+ * @param {(url: URL) => boolean} [opts.allowUrl] - checked on every hop, whole URL (e.g. S3 bucket in the path)
  * @param {object} [opts.headers] - extra request headers (Range, Authorization…)
  * @param {number} [opts.maxBytes=10MB]
  * @param {number} [opts.maxRedirects=3]
@@ -273,6 +274,7 @@ function requestOnce(url, { headers, maxBytes, deadline }) {
  */
 export async function safeFetch(input, {
   allowHost,
+  allowUrl,
   headers = {},
   maxBytes = 10 * 1024 * 1024,
   maxRedirects = 3,
@@ -293,6 +295,7 @@ export async function safeFetch(input, {
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const check = checkOutboundUrl(current, { allowHost });
     if (!check.ok) throw new OutboundError(check.reason, `Blocked URL (${check.reason})`);
+    if (allowUrl && !allowUrl(check.url)) throw new OutboundError('host_not_allowed', 'Blocked URL (host_not_allowed)');
 
     if (firstHost === null) firstHost = check.hostname;
     else if (check.hostname !== firstHost) {

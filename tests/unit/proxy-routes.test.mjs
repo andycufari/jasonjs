@@ -45,13 +45,16 @@ for (const p of ['/x.html', '/x.htm', '/x.svg', '/x.xml', '/x.xhtml', '/', '/ind
 assert.equal(policy.assetExtension('/latest/emulators/wdosbox.wasm'), '.wasm');
 assert.equal(policy.assetExtension('/LATEST/JS-DOS.CSS'), '.css');
 
-for (const h of ['prod-files-secure.s3.us-west-2.amazonaws.com', 'cm64-ss-public.s3.amazonaws.com', 's3.amazonaws.com',
-  's3.us-west-2.amazonaws.com', 's3-us-west-2.amazonaws.com', 'file.notion.so', 'www.notion.so', 'notion.so', 'storage.tally.so']) {
-  assert.equal(policy.isMediaHostAllowed(h), true, `media host ok: ${h}`);
+// Known buckets only (tests/unit/media-limits.test.mjs has the rest).
+for (const u of ['https://prod-files-secure.s3.us-west-2.amazonaws.com/x', 'https://cm64-ss-public.s3.amazonaws.com/x',
+  'https://s3.amazonaws.com/cm64-ss-public/x', 'https://s3.us-west-2.amazonaws.com/secure.notion-static.com/x',
+  'https://s3-us-west-2.amazonaws.com/secure.notion-static.com/x', 'https://file.notion.so/x', 'https://www.notion.so/x',
+  'https://notion.so/x', 'https://storage.tally.so/x']) {
+  assert.equal(policy.isMediaUrlAllowed(u), true, `media url ok: ${u}`);
 }
 for (const h of ['evil.com', 's3.amazonaws.com.evil.com', 'evils3.amazonaws.com', 'notion.so.evil.com', 'evilnotion.so',
-  'tally.so', 'ec2-1-2-3-4.compute-1.amazonaws.com', '169.254.169.254']) {
-  assert.equal(policy.isMediaHostAllowed(h), false, `media host refused: ${h}`);
+  'tally.so', 'ec2-1-2-3-4.compute-1.amazonaws.com', '169.254.169.254', 's3.amazonaws.com']) {
+  assert.equal(policy.isMediaUrlAllowed(`https://${h}/x`), false, `media host refused: ${h}`);
 }
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);

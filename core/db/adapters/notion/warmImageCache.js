@@ -9,6 +9,12 @@
 // It walks RAW Notion blocks/page objects (not transformed ones) so it can find
 // every `*.file.url` no matter which block/property type carries it.
 import { getFromCache, saveToCache, isValidImage } from './imageCache';
+import { safeFetch } from '../../../security/outboundFetch.js';
+import { isMediaUrlAllowed } from '../../../security/proxyPolicy.js';
+
+// Same limits as /api/proxy/image: known buckets only (every hop), public
+// addresses only, 25 MB per file (it is buffered in memory).
+const MAX_BYTES = 25 * 1024 * 1024;
 
 const isNotionSecuredUrl = (url) =>
   typeof url === 'string' &&
@@ -43,18 +49,19 @@ async function warmOne(url) {
     const cached = await getFromCache(url);
     if (cached.cacheHit) return;
 
-    const response = await fetch(url, {
+    if (!isMediaUrlAllowed(url)) return;
+    const response = await safeFetch(url, {
+      allowUrl: (u) => isMediaUrlAllowed(u),
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; StartupStudio/1.0)', Accept: 'image/*,*/*' },
-      redirect: 'follow',
-      cache: 'no-store',
+      maxBytes: MAX_BYTES,
     });
-    if (!response.ok) {
+    if (response.status < 200 || response.status >= 300) {
       console.warn(`warmImageCache: fetch ${response.status} for ${url.slice(0, 80)}`);
       return;
     }
 
-    const contentType = response.headers.get('content-type') || 'image/jpeg';
-    const buffer = Buffer.from(await response.arrayBuffer());
+    const contentType = response.headers['content-type'] || 'image/jpeg';
+    const buffer = response.body;
 
     // Only cache real image bytes for image types; audio/other pass through
     // (content-type-gated so we don't reject valid audio via image magic checks).

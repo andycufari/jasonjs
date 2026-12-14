@@ -1,3 +1,4 @@
+import { isMediaUrlAllowed } from '../../../../security/proxyPolicy.js';
 // studio/core/databases/transformers/notion.js
 const decodeHtmlEntities = (text) => {
   if (!text) return '';
@@ -24,15 +25,12 @@ const decodeHtmlEntities = (text) => {
   return text.replace(/&[#\w]+;/g, match => entities[match] || match);
 };
 
-// Function to check if a URL is from Notion's secured sources
-const isNotionSecuredUrl = (url) => {
-  if (!url) return false;
-  return url.includes('s3.us-west-2.amazonaws.com') || 
-         url.includes('prod-files-secure.s3') || 
-         url.includes('s3.amazonaws.com') ||
-         url.includes('notion.so') ||
-         url.includes('file.notion.so');
-};
+// Media that goes through /api/proxy/image|audio: exactly what those routes
+// accept (Notion's files, known S3 buckets, Tally), decided on the URL's host
+// and bucket. Anything else is left as a direct link: a substring check sent
+// e.g. substackcdn.com/…/https%3A%2F%2F…s3.amazonaws.com… to the proxy, which
+// refuses hosts it does not know.
+const isNotionSecuredUrl = (url) => Boolean(url) && isMediaUrlAllowed(url);
 
 // Function to convert Notion URLs to proxy URLs for client access
 const convertToProxyUrl = (url, mediaType = 'image') => {
